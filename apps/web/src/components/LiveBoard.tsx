@@ -246,7 +246,7 @@ export function LiveBoard({
             <div>
               <div className="eyebrow">ANTREAN LANGSUNG</div>
               <h2>
-                Laporan Masuk <span className="count-badge">{visible.length}</span>
+                Aduan Masuk <span className="count-badge">{visible.length}</span>
               </h2>
             </div>
             <div className="queue-head-actions">

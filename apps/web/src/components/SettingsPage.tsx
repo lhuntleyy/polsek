@@ -7,6 +7,7 @@ import {
   MapPin,
   Moon,
   Pencil,
+  Plus,
   Power,
   QrCode,
   Radio,
@@ -23,12 +24,16 @@ import {
 } from "lucide-react";
 import { api } from "../lib/api";
 import { passwordProblem } from "./ChangePasswordPage";
+import { GroupCategoryPicker, GroupModal, type GroupFormValue } from "./GroupModal";
+import { CrimeTypesCard } from "./CrimeTypesCard";
+import { OfficerModal, type OfficerFormValue } from "./OfficerModal";
 import { MenuVisibilityCard, menuHiddenProblem } from "./MenuVisibilityCard";
 import { toWhatsAppGroupJid, toWhatsAppJid } from "../lib/wa";
 import type { Theme } from "../lib/theme";
 import type {
   Officer,
   Region,
+  Role,
   SystemStatus,
   Unit,
   UnitSettings,
@@ -58,93 +63,20 @@ function sizeLabel(bytes: number | null): string {
 function OfficerRow({
   officer,
   regions,
+  onEdit,
   onToast,
   onChanged
 }: {
   officer: Officer;
   regions: Region[];
+  onEdit: () => void;
   onToast: SettingsPageProps["onToast"];
   onChanged: () => void;
 }) {
-  const [waJid, setWaJid] = useState(officer.waJid ?? "");
-  const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState({
-    name: officer.name,
-    rank: officer.rank ?? "",
-    role: officer.role,
-    regionId: officer.regionId ?? "",
-    active: officer.active
-  });
-
-  useEffect(() => {
-    setWaJid(officer.waJid ?? "");
-    setForm({
-      name: officer.name,
-      rank: officer.rank ?? "",
-      role: officer.role,
-      regionId: officer.regionId ?? "",
-      active: officer.active
-    });
-  }, [officer]);
-
-  async function saveWa() {
-    setSaving(true);
-    try {
-      const jid = toWhatsAppJid(waJid);
-      await api.updateOfficer(officer.id, { waJid: jid || null });
-      onToast({
-        title: "Nomor WhatsApp diperbarui",
-        message: `${officer.name} · ${jid || "kosong"}`,
-        type: "success"
-      });
-      onChanged();
-    } catch (error) {
-      onToast({
-        title: "Gagal memperbarui JID",
-        message: error instanceof Error ? error.message : "Coba lagi.",
-        type: "danger"
-      });
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function saveOfficer() {
-    if (form.name.trim().length < 3) {
-      onToast({
-        title: "Nama terlalu pendek",
-        message: "Nama petugas minimal 3 karakter.",
-        type: "info"
-      });
-      return;
-    }
-    setSaving(true);
-    try {
-      await api.updateOfficer(officer.id, {
-        name: form.name.trim(),
-        rank: form.rank.trim() || null,
-        role: form.role,
-        regionId: form.regionId || null,
-        active: form.active
-      });
-      onToast({
-        title: "Petugas diperbarui",
-        message: `${form.name.trim()} · ${form.role}`,
-        type: "success"
-      });
-      setEditing(false);
-      onChanged();
-    } catch (error) {
-      onToast({
-        title: "Gagal memperbarui petugas",
-        message: error instanceof Error ? error.message : "Coba lagi.",
-        type: "danger"
-      });
-    } finally {
-      setSaving(false);
-    }
-  }
+  const regionName = officer.regionId
+    ? (regions.find((region) => region.id === officer.regionId)?.name ?? null)
+    : null;
 
   async function resetPassword() {
     const next = window.prompt(
@@ -222,24 +154,15 @@ function OfficerRow({
           <span>
             {officer.role}
             {officer.rank ? ` · ${officer.rank}` : ""}
+            {regionName ? ` · ${regionName}` : ""}
             {!officer.active ? " · NONAKTIF" : ""}
           </span>
         </div>
-        <input
-          className="officer-input"
-          value={waJid}
-          onChange={(event) => setWaJid(event.target.value)}
-          placeholder="0812... atau 628... (otomatis)"
-        />
+        <span className={`officer-wa mono ${officer.waJid ? "" : "is-empty"}`}>
+          {officer.waJid ? officer.waJid.replace(/@s\.whatsapp\.net$/, "") : "Belum ada nomor WA"}
+        </span>
         <div className="officer-actions">
-          <button className="btn btn-ghost" type="button" onClick={() => void saveWa()} disabled={saving}>
-            <Save size={13} /> {saving ? "..." : "Simpan"}
-          </button>
-          <button
-            className="btn btn-ghost"
-            type="button"
-            onClick={() => setEditing((previous) => !previous)}
-          >
+          <button className="btn btn-ghost" type="button" onClick={onEdit} disabled={saving}>
             <Pencil size={13} /> Edit
           </button>
           <button className="btn btn-ghost" type="button" onClick={() => void resetPassword()} disabled={saving}>
@@ -248,88 +171,11 @@ function OfficerRow({
           <button className="btn btn-ghost" type="button" onClick={() => void resetTotp()} disabled={saving}>
             <ShieldOff size={13} /> Reset TOTP
           </button>
-          <button
-            className="btn btn-danger-ghost"
-            type="button"
-            onClick={() => void remove()}
-            disabled={saving}
-          >
+          <button className="btn btn-danger-ghost" type="button" onClick={() => void remove()} disabled={saving}>
             <Trash2 size={13} /> Nonaktifkan
           </button>
         </div>
       </div>
-      {editing ? (
-        <div className="officer-edit">
-          <label className="form-field">
-            <span>Nama lengkap</span>
-            <input
-              value={form.name}
-              onChange={(event) => setForm((previous) => ({ ...previous, name: event.target.value }))}
-            />
-          </label>
-          <label className="form-field">
-            <span>Pangkat</span>
-            <input
-              value={form.rank}
-              onChange={(event) => setForm((previous) => ({ ...previous, rank: event.target.value }))}
-              placeholder="Opsional"
-            />
-          </label>
-          <label className="form-field">
-            <span>Role</span>
-            <select
-              className="select"
-              value={form.role}
-              onChange={(event) =>
-                setForm((previous) => ({ ...previous, role: event.target.value as Officer["role"] }))
-              }
-            >
-              {["piket", "urc", "bhabin", "pawas", "kapolsek", "admin"].map((role) => (
-                <option key={role} value={role}>
-                  {role}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="form-field">
-            <span>Wilayah (bhabin)</span>
-            <select
-              className="select"
-              value={form.regionId}
-              onChange={(event) =>
-                setForm((previous) => ({ ...previous, regionId: event.target.value }))
-              }
-            >
-              <option value="">Tidak terikat wilayah</option>
-              {regions.map((region) => (
-                <option key={region.id} value={region.id}>
-                  {region.name}
-                  {region.active ? "" : " (nonaktif)"}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="toggle-row officer-active">
-            <input
-              type="checkbox"
-              className="switch"
-              checked={form.active}
-              onChange={(event) =>
-                setForm((previous) => ({ ...previous, active: event.target.checked }))
-              }
-            />
-            <span>Aktif</span>
-          </label>
-          <div className="officer-edit-actions">
-            <button className="btn btn-primary" type="button" onClick={() => void saveOfficer()} disabled={saving}>
-              <Save size={13} /> Simpan perubahan
-            </button>
-            <button className="btn btn-ghost" type="button" onClick={() => setEditing(false)}>
-              <X size={13} /> Batal
-            </button>
-          </div>
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -920,17 +766,10 @@ export function SettingsPage({
   const [saving, setSaving] = useState(false);
   const [regionName, setRegionName] = useState("");
   const [regionJson, setRegionJson] = useState("");
-  const [officerForm, setOfficerForm] = useState({
-    username: "",
-    name: "",
-    role: "piket",
-    password: "",
-    waJid: "",
-    regionId: ""
-  });
-  const [savingOfficer, setSavingOfficer] = useState(false);
-  const [groupForm, setGroupForm] = useState({ name: "", jid: "", purpose: "urc" });
-  const [savingGroup, setSavingGroup] = useState(false);
+  /** Widget petugas: null = tertutup, { officer: null } = tambah, { officer } = ubah. */
+  const [officerModal, setOfficerModal] = useState<{ officer: Officer | null } | null>(null);
+  /** Widget grup: null = tertutup, { group: null } = tambah, { group } = ubah. */
+  const [groupModal, setGroupModal] = useState<{ group: WaGroup | null } | null>(null);
 
   const reloadOfficers = useCallback(async () => {
     const result = await api.officers();
@@ -1007,6 +846,9 @@ export function SettingsPage({
         escalation_kapolsek_seconds: Number(settings.escalationKapolsekSeconds) || 600,
         alarm_sound_required: settings.alarmSoundRequired,
         pii_masking: settings.piiMasking,
+        emergency_spam_guard: Boolean(settings.emergencySpamGuard),
+        emergency_spam_block_days: Math.max(0, Math.min(365, Math.floor(Number(settings.emergencySpamBlockDays) || 0))),
+        phone_view_roles: settings.phoneViewRoles ?? ["admin"],
         menu_hidden: settings.menuHidden ?? {}
       });
       setSettings(result.settings);
@@ -1104,86 +946,54 @@ export function SettingsPage({
     }
   }
 
-  async function addOfficer() {
-    if (
-      officerForm.username.trim().length < 3 ||
-      officerForm.name.trim().length < 3 ||
-      officerForm.password.length < 10
-    ) {
-      onToast({
-        title: "Data petugas belum lengkap",
-        message: "Username/nama minimal 3 karakter, password minimal 10 karakter (huruf + angka).",
-        type: "info"
+  async function submitOfficer(officer: Officer | null, value: OfficerFormValue) {
+    if (officer) {
+      await api.updateOfficer(officer.id, {
+        name: value.name,
+        rank: value.rank || null,
+        role: value.role,
+        regionId: value.regionId || null,
+        active: value.active,
+        waJid: value.waJid || null
       });
-      return;
-    }
-    setSavingOfficer(true);
-    try {
+    } else {
       await api.createOfficer({
-        username: officerForm.username.trim(),
-        name: officerForm.name.trim(),
-        role: officerForm.role,
-        password: officerForm.password,
-        waJid: toWhatsAppJid(officerForm.waJid) || undefined,
-        regionId: officerForm.regionId || null
+        username: value.username,
+        name: value.name,
+        role: value.role,
+        password: value.password,
+        rank: value.rank || undefined,
+        waJid: value.waJid || undefined,
+        regionId: value.regionId || null
       });
-      const result = await api.officers();
-      setOfficers(result.items as Officer[]);
-      setOfficerForm({
-        username: "",
-        name: "",
-        role: "piket",
-        password: "",
-        waJid: "",
-        regionId: ""
-      });
-      onToast({
-        title: "Petugas ditambahkan",
-        message: `${officerForm.name.trim()} · ${officerForm.role}`,
-        type: "success"
-      });
-    } catch (error) {
-      onToast({
-        title: "Gagal menambah petugas",
-        message: error instanceof Error ? error.message : "Coba lagi.",
-        type: "danger"
-      });
-    } finally {
-      setSavingOfficer(false);
     }
+    await reloadOfficers();
+    onToast({
+      title: officer ? "Petugas diperbarui" : "Petugas ditambahkan",
+      message: `${value.name} · ${value.role}`,
+      type: "success"
+    });
   }
 
-  async function addGroup() {
-    if (groupForm.name.trim().length < 2 || groupForm.jid.trim().length < 5) {
-      onToast({
-        title: "Data grup belum lengkap",
-        message: "Isi nama dan JID grup WhatsApp.",
-        type: "info"
+
+  async function submitGroup(group: WaGroup | null, value: GroupFormValue) {
+    if (group) {
+      await api.updateGroup(group.id, {
+        name: value.name,
+        jid: value.jid,
+        purpose: value.purpose,
+        categories: value.categories
       });
-      return;
+    } else {
+      await api.createGroup({ ...value, active: true });
     }
-    setSavingGroup(true);
-    try {
-      const jid = toWhatsAppGroupJid(groupForm.jid);
-      await api.createGroup({
-        name: groupForm.name.trim(),
-        jid,
-        purpose: groupForm.purpose,
-        active: true
-      });
-      const result = await api.groups();
-      setGroups(result.items);
-      setGroupForm({ name: "", jid: "", purpose: "urc" });
-      onToast({ title: "Grup ditambahkan", message: jid, type: "success" });
-    } catch (error) {
-      onToast({
-        title: "Gagal menambah grup",
-        message: error instanceof Error ? error.message : "Coba lagi.",
-        type: "danger"
-      });
-    } finally {
-      setSavingGroup(false);
-    }
+    const result = await api.groups();
+    setGroups(result.items);
+    onToast({
+      title: group ? "Grup diperbarui" : "Grup ditambahkan",
+      message: `${value.name} · ${value.jid}`,
+      type: "success"
+    });
   }
 
   async function toggleGroup(group: WaGroup) {
@@ -1265,6 +1075,7 @@ export function SettingsPage({
             value={settings.menuHidden ?? {}}
             onChange={(next) => update("menuHidden", next)}
           />
+          <CrimeTypesCard onToast={onToast} />
           <section className="panel settings-card">
             <header className="card-head">
               <div>
@@ -1359,6 +1170,67 @@ export function SettingsPage({
               <input type="checkbox" className="switch" checked={settings.piiMasking} onChange={(event) => update("piiMasking", event.target.checked)} />
               <span>Masking nomor di notifikasi WhatsApp (grup/eskalasi)</span>
             </label>
+            <label className="toggle-row">
+              <input
+                type="checkbox"
+                className="switch"
+                checked={Boolean(settings.emergencySpamGuard)}
+                onChange={(event) => update("emergencySpamGuard", event.target.checked)}
+              />
+              <span>Deteksi spam laporan darurat &amp; blokir otomatis</span>
+            </label>
+            {settings.emergencySpamGuard ? (
+              <div className="spam-guard-box">
+                <label className="form-field">
+                  <span>Lama blokir otomatis (hari, 0 = sampai dibuka admin)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={365}
+                    value={settings.emergencySpamBlockDays}
+                    onChange={(event) => update("emergencySpamBlockDays", Number(event.target.value))}
+                  />
+                </label>
+                <p className="fine-print">
+                  Nomor diblokir otomatis bila pola darurat-nya tidak wajar: laporan darurat ditolak sebagai
+                  palsu (2×), memulai DARURAT berulang, keterangan asal-asalan (&quot;tes&quot;, &quot;p&quot;), teks sama
+                  dikirim berkali-kali, atau banyak tiket darurat dalam 1 jam. Laporan darurat pertama tidak pernah
+                  diblokir, pelapor dengan ≥2 laporan valid dikecualikan, dan nomor yang diblokir selalu diarahkan
+                  ke 110. Daftar & buka blokir: Data → Pelapor.
+                </p>
+              </div>
+            ) : null}
+            <div className="phone-roles">
+              <span className="phone-roles-title">Yang boleh melihat nomor telepon pelapor</span>
+              <div className="group-cats">
+                {PHONE_ROLE_OPTIONS.map((option) => {
+                  const roles = settings.phoneViewRoles ?? ["admin"];
+                  const on = option.role === "admin" || roles.includes(option.role);
+                  return (
+                    <button
+                      key={option.role}
+                      type="button"
+                      className={`group-cat ${on ? "is-on" : ""}`}
+                      aria-pressed={on}
+                      disabled={option.role === "admin"}
+                      title={option.role === "admin" ? "Admin selalu boleh" : undefined}
+                      onClick={() =>
+                        update(
+                          "phoneViewRoles",
+                          on ? roles.filter((role) => role !== option.role) : [...roles, option.role]
+                        )
+                      }
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <small className="fine-print">
+                Berlaku di detail tiket (tombol lihat nomor) dan Data → Pelapor. Role lain hanya melihat nomor
+                yang dimasker. Setiap pembukaan nomor tercatat di audit log.
+              </small>
+            </div>
           </section>
 
           <section className="panel settings-card span-2">
@@ -1380,106 +1252,31 @@ export function SettingsPage({
                   key={officer.id}
                   officer={officer}
                   regions={regions}
+                  onEdit={() => setOfficerModal({ officer })}
                   onToast={onToast}
                   onChanged={() => void reloadOfficers()}
                 />
               ))}
             </div>
-            <p className="fine-print">
-              Nomor dipakai untuk memvalidasi command grup (<code>/otw</code>, <code>/tiba</code>,{" "}
-              <code>/selesai</code>). Cukup ketik 0812... atau 628...; sistem mengubahnya menjadi
-              JID <code>...@s.whatsapp.net</code> otomatis. Seed demo memakai 628000000001 dan seterusnya.
-            </p>
-          </section>
-
-          <section className="panel settings-card span-2">
-            <header className="card-head">
-              <div>
-                <div className="eyebrow">TAMBAH PETUGAS</div>
-                <h3>Akun petugas baru</h3>
-              </div>
-              <ShieldCheck size={18} className="muted" />
-            </header>
-            <div className="settings-fields">
-              <label className="form-field">
-                <span>Username</span>
-                <input
-                  value={officerForm.username}
-                  onChange={(event) =>
-                    setOfficerForm((previous) => ({ ...previous, username: event.target.value }))
-                  }
-                  placeholder="piket3"
-                />
-              </label>
-              <label className="form-field">
-                <span>Nama lengkap</span>
-                <input
-                  value={officerForm.name}
-                  onChange={(event) =>
-                    setOfficerForm((previous) => ({ ...previous, name: event.target.value }))
-                  }
-                  placeholder="Bripka Nama"
-                />
-              </label>
-              <label className="form-field">
-                <span>Role</span>
-                <select
-                  className="select"
-                  value={officerForm.role}
-                  onChange={(event) =>
-                    setOfficerForm((previous) => ({ ...previous, role: event.target.value }))
-                  }
-                >
-                  {["piket", "urc", "bhabin", "pawas", "kapolsek", "admin"].map((role) => (
-                    <option key={role} value={role}>
-                      {role}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="form-field">
-                <span>Password awal</span>
-                <input
-                  type="password"
-                  value={officerForm.password}
-                  onChange={(event) =>
-                    setOfficerForm((previous) => ({ ...previous, password: event.target.value }))
-                  }
-                  placeholder="min. 10 karakter, huruf + angka"
-                />
-              </label>
-              <label className="form-field">
-                <span>Nomor WhatsApp</span>
-                <input
-                  value={officerForm.waJid}
-                  onChange={(event) =>
-                    setOfficerForm((previous) => ({ ...previous, waJid: event.target.value }))
-                  }
-                  placeholder="0812... atau 628... (otomatis)"
-                />
-                <small className="field-hint">Kosongkan jika petugas tidak memakai command grup.</small>
-              </label>
-              <label className="form-field">
-                <span>Wilayah (untuk bhabin)</span>
-                <select
-                  className="select"
-                  value={officerForm.regionId}
-                  onChange={(event) =>
-                    setOfficerForm((previous) => ({ ...previous, regionId: event.target.value }))
-                  }
-                >
-                  <option value="">Tidak terikat wilayah</option>
-                  {regions.map((region) => (
-                    <option key={region.id} value={region.id}>
-                      {region.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+            <div className="action-row" style={{ marginTop: 8 }}>
+              <button className="btn btn-ghost" type="button" onClick={() => setOfficerModal({ officer: null })}>
+                <Plus size={14} /> Tambah petugas
+              </button>
             </div>
-            <button className="btn btn-ghost" type="button" onClick={() => void addOfficer()} disabled={savingOfficer}>
-              <Save size={14} /> {savingOfficer ? "Menyimpan..." : "Tambah petugas"}
-            </button>
+            <p className="fine-print">
+              Nomor WhatsApp petugas dipakai untuk mengenali siapa yang me-reply/OTW aduan di grup. Petugas bisa
+              menanggapi di <b>semua grup aktif</b> tempat nomornya menjadi anggota; grup tujuan aduan diatur per
+              jenis aduan di kartu <b>Grup WhatsApp</b>.
+            </p>
+            {officerModal ? (
+              <OfficerModal
+                officer={officerModal.officer}
+                regions={regions}
+                groups={groups}
+                onClose={() => setOfficerModal(null)}
+                onSubmit={(value) => submitOfficer(officerModal.officer, value)}
+              />
+            ) : null}
           </section>
 
           <section className="panel settings-card">
@@ -1491,68 +1288,46 @@ export function SettingsPage({
               <Radio size={18} className="muted" />
             </header>
             <p className="fine-print" style={{ marginTop: 0 }}>
-              <b>URC</b> = tujuan forward tiket + command. <b>Bhabin</b> = koordinasi wilayah.{" "}
-              <b>Lain</b> = grup tambahan. Hanya grup aktif dan nomor petugas terdaftar yang
-              command-nya diterima bot.
+              Satu nomor bot bisa dipakai di banyak grup. Pilih <b>jenis aduan</b> yang diteruskan ke
+              tiap grup; satu aduan bisa masuk ke beberapa grup sekaligus. Jenis yang tidak dipilih
+              grup mana pun tetap dikirim ke <b>ID grup URC utama</b>. Hanya grup aktif dan nomor
+              petugas terdaftar yang command/reply-nya diterima bot.
             </p>
             <div className="group-list">
               {groups.map((group) => (
-                <div className="group-row" key={group.id}>
-                  <div>
-                    <b>{group.name}</b>
-                    <span className="mono">{group.jid}</span>
+                <div className="group-block" key={group.id}>
+                  <div className="group-row">
+                    <div>
+                      <b>{group.name}</b>
+                      <span className="mono">
+                        {group.jid} · {group.purpose.toUpperCase()}
+                      </span>
+                    </div>
+                    <span className={`badge ${group.active ? "green" : "muted"}`}>
+                      {group.active ? "AKTIF" : "NONAKTIF"}
+                    </span>
+                    <button className="filter-btn" type="button" onClick={() => setGroupModal({ group })}>
+                      <Pencil size={11} /> Edit
+                    </button>
+                    <button className="filter-btn" type="button" onClick={() => void toggleGroup(group)}>
+                      {group.active ? "Nonaktifkan" : "Aktifkan"}
+                    </button>
                   </div>
-                  <span className={`badge ${group.active ? "green" : "muted"}`}>
-                    {group.active ? "AKTIF" : "NONAKTIF"}
-                  </span>
-                  <button className="filter-btn" type="button" onClick={() => void toggleGroup(group)}>
-                    {group.active ? "Nonaktifkan" : "Aktifkan"}
-                  </button>
+                  <GroupCategoryPicker value={group.categories ?? []} readOnly />
                 </div>
               ))}
               {groups.length === 0 ? <div className="data-empty">Belum ada grup.</div> : null}
             </div>
-            <div className="divider" />
-            <div className="settings-fields">
-              <label className="form-field">
-                <span>Nama grup</span>
-                <input
-                  value={groupForm.name}
-                  onChange={(event) =>
-                    setGroupForm((previous) => ({ ...previous, name: event.target.value }))
-                  }
-                  placeholder="URC Polsek"
-                />
-              </label>
-              <label className="form-field">
-                <span>ID grup (angka)</span>
-                <input
-                  value={groupForm.jid}
-                  onChange={(event) =>
-                    setGroupForm((previous) => ({ ...previous, jid: event.target.value }))
-                  }
-                  placeholder="120363... (otomatis @g.us)"
-                />
-                <small className="field-hint">Jangan tempel link invite. Ambil ID grup dari info grup.</small>
-              </label>
-              <label className="form-field">
-                <span>Fungsi</span>
-                <select
-                  className="select"
-                  value={groupForm.purpose}
-                  onChange={(event) =>
-                    setGroupForm((previous) => ({ ...previous, purpose: event.target.value }))
-                  }
-                >
-                  <option value="urc">URC</option>
-                  <option value="bhabin">Bhabin</option>
-                  <option value="lain">Lain</option>
-                </select>
-              </label>
-            </div>
-            <button className="btn btn-ghost" type="button" onClick={() => void addGroup()} disabled={savingGroup}>
-              <Radio size={14} /> {savingGroup ? "Menyimpan..." : "Tambah grup"}
+            <button className="btn btn-ghost" type="button" onClick={() => setGroupModal({ group: null })}>
+              <Plus size={14} /> Tambah grup
             </button>
+            {groupModal ? (
+              <GroupModal
+                group={groupModal.group}
+                onClose={() => setGroupModal(null)}
+                onSubmit={(value) => submitGroup(groupModal.group, value)}
+              />
+            ) : null}
           </section>
 
           <section className="panel settings-card">
@@ -1670,3 +1445,12 @@ export function SettingsPage({
     </section>
   );
 }
+
+const PHONE_ROLE_OPTIONS: Array<{ role: Role; label: string }> = [
+  { role: "admin", label: "Admin" },
+  { role: "kapolsek", label: "Kapolsek" },
+  { role: "pawas", label: "Pawas" },
+  { role: "piket", label: "Piket SPKT" },
+  { role: "urc", label: "URC" },
+  { role: "bhabin", label: "Bhabin" }
+];

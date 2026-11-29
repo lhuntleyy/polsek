@@ -8,6 +8,7 @@ import { reporterPhoneDisplay } from "./reporter-phone.js";
 import { enqueueOutbox } from "./outbox.js";
 import { sendPushToRoles } from "./push.js";
 import { readSettings } from "./settings.js";
+import { groupsForTicket } from "./group-routing.js";
 
 type EscalationLevel = "pawas" | "kapolsek";
 
@@ -46,8 +47,8 @@ function escalate(
     .map((officer) => officer.waJid)
     .filter((jid): jid is string => Boolean(jid));
 
-  // Grup URC baru dilibatkan setelah piket menerima laporan.
-  if (settings.waGroupUrcJid && ticket.ackAt) recipients.push(settings.waGroupUrcJid);
+  // Grup baru dilibatkan setelah aduan diterima; ke grup yang menangani jenis aduan ini.
+  if (ticket.ackAt) recipients.push(...groupsForTicket(app, ticket));
   const targets = [...new Set(recipients)];
 
   const reporter = app.db.select().from(reporters).where(eq(reporters.id, ticket.reporterId)).get();

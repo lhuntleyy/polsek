@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { RefreshCw, Search, ShieldAlert, ShieldBan, ShieldCheck } from "lucide-react";
+import { RefreshCw, Search, ShieldAlert, ShieldBan, ShieldCheck, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
 import type { AuditEntry, ReporterRecord } from "../lib/types";
 import { formatWib, formatWibDate, timeAgo } from "../lib/format";
@@ -7,6 +7,10 @@ import { formatWib, formatWibDate, timeAgo } from "../lib/format";
 type DataTab = "audit" | "reporters";
 
 interface DataPageProps {
+  /** Hanya admin yang boleh menghapus permanen pelapor. */
+  canDeleteReporter: boolean;
+  /** Role ini boleh melihat nomor lengkap (diatur di Sistem). */
+  canViewPhone: boolean;
   onToast: (toast: { title: string; message: string; type: "success" | "danger" | "info" }) => void;
 }
 
@@ -18,7 +22,22 @@ function metaSummary(meta: unknown): string {
     .join(" · ");
 }
 
-export function DataPage({ onToast }: DataPageProps) {
+export function DataPage({ canDeleteReporter, canViewPhone, onToast }: DataPageProps) {
+  const [revealed, setRevealed] = useState<Record<string, string>>({});
+
+  async function revealPhone(reporter: ReporterRecord) {
+    try {
+      const result = await api.revealReporterPhone(reporter.id);
+      setRevealed((previous) => ({ ...previous, [reporter.id]: result.phone }));
+    } catch (cause) {
+      onToast({
+        title: "Nomor tidak bisa ditampilkan",
+        message: cause instanceof Error ? cause.message : "Coba lagi.",
+        type: "danger"
+      });
+    }
+  }
+
   const [tab, setTab] = useState<DataTab>("audit");
   const [items, setItems] = useState<AuditEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -122,6 +141,42 @@ export function DataPage({ onToast }: DataPageProps) {
     } catch (cause) {
       onToast({
         title: "Gagal memblokir",
+        message: cause instanceof Error ? cause.message : "Coba lagi.",
+        type: "danger"
+      });
+    }
+  }
+
+  async function deleteReporter(reporter: ReporterRecord) {
+    const answer = window.prompt(
+      [
+        `HAPUS PERMANEN pelapor "${reporter.name}" (${reporter.phoneMasked})?`,
+        "",
+        "Yang ikut terhapus dan TIDAK BISA dikembalikan:",
+        "• semua tiket laporan dari pelapor ini beserta riwayatnya",
+        "• foto, video, dan voice note bukti",
+        "• riwayat chat bot dengan nomor ini",
+        "",
+        "Ketik HAPUS untuk melanjutkan."
+      ].join("\n"),
+      ""
+    );
+    if (answer === null) return;
+    if (answer.trim().toUpperCase() !== "HAPUS") {
+      onToast({ title: "Penghapusan dibatalkan", message: "Konfirmasi tidak sesuai.", type: "info" });
+      return;
+    }
+    try {
+      const result = await api.deleteReporter(reporter.id);
+      onToast({
+        title: "Pelapor dihapus permanen",
+        message: `${reporter.name} · ${result.tickets} tiket · ${result.media} media`,
+        type: "success"
+      });
+      setReporters((previous) => previous.filter((item) => item.id !== reporter.id));
+    } catch (cause) {
+      onToast({
+        title: "Gagal menghapus pelapor",
         message: cause instanceof Error ? cause.message : "Coba lagi.",
         type: "danger"
       });
@@ -297,14 +352,27 @@ export function DataPage({ onToast }: DataPageProps) {
                   {reporters.map((reporter) => (
                     <tr key={reporter.id}>
                       <td className="cell-name">{reporter.name}</td>
-                      <td className="mono">{reporter.phoneMasked}</td>
+                      <td className="mono">
+                        {revealed[reporter.id] ?? reporter.phoneMasked}
+                        {canViewPhone && !revealed[reporter.id] ? (
+                          <button
+                            className="filter-btn phone-reveal"
+                            type="button"
+                            title="Tampilkan nomor lengkap (tercatat di audit log)"
+                            onClick={() => void revealPhone(reporter)}
+                          >
+                            Lihat
+                          </button>
+                        ) : null}
+                      </td>
                       <td className="mono">{reporter.reportCount}</td>
                       <td className="mono">{reporter.validCount}</td>
                       <td className="mono">{reporter.falseCount}</td>
                       <td>
-                        {reporter.blockedAt ? (
+                        {reporter.blockedAt &&
+                        (!reporter.blockedUntil || new Date(reporter.blockedUntil).getTime() > Date.now()) ? (
                           <span className="badge red">
-                            <ShieldBan size={9} /> DIBLOKIR
+                            <ShieldBan size={9} /> {reporter.blockedUntil ? "DIBLOKIR OTOMATIS" : "DIBLOKIR"}
                           </span>
                         ) : (
                           <span className="badge green">
@@ -314,11 +382,28 @@ export function DataPage({ onToast }: DataPageProps) {
                         {reporter.blockedReason ? (
                           <span className="cell-sub">{reporter.blockedReason}</span>
                         ) : null}
+                        {reporter.blockedAt && reporter.blockedUntil ? (
+                          <span className="cell-sub">
+                            s/d {formatWibDate(reporter.blockedUntil)} {formatWib(reporter.blockedUntil)}
+                          </span>
+                        ) : null}
                       </td>
                       <td>
-                        <button className="filter-btn" type="button" onClick={() => void toggleBlock(reporter)}>
-                          {reporter.blockedAt ? "Buka blokir" : "Blokir"}
-                        </button>
+                        <div className="row-actions">
+                          <button className="filter-btn" type="button" onClick={() => void toggleBlock(reporter)}>
+                            {reporter.blockedAt ? "Buka blokir" : "Blokir"}
+                          </button>
+                          {canDeleteReporter ? (
+                            <button
+                              className="filter-btn btn-danger-ghost"
+                              type="button"
+                              title="Hapus permanen pelapor beserta semua tiketnya"
+                              onClick={() => void deleteReporter(reporter)}
+                            >
+                              <Trash2 size={12} /> Hapus
+                            </button>
+                          ) : null}
+                        </div>
                       </td>
                     </tr>
                   ))}

@@ -9,6 +9,7 @@ import { normalizePhone } from "@sigap/core";
 
 const AAD = Buffer.from("sigap:phone:v1");
 const TOTP_AAD = Buffer.from("sigap:totp:v1");
+const LP_AAD = Buffer.from("sigap:lp:v1");
 
 function encryptValue(value: string, keyBase64: string, aad: Buffer): string {
   const key = Buffer.from(keyBase64, "base64");
@@ -75,4 +76,13 @@ export function decryptTotpSecret(payload: string, keyBase64: string): string {
   // Legacy plaintext secrets are accepted once, then re-encrypted on next setup.
   if (!payload.startsWith("v1.")) return payload;
   return decryptValue(payload, keyBase64, TOTP_AAD);
+}
+
+/** Isi Laporan Polisi (JSON berisi NIK/identitas) dienkripsi dengan kunci yang sama. */
+export function encryptReportData(value: string, keyBase64: string): string {
+  return encryptValue(value, keyBase64, LP_AAD);
+}
+
+export function decryptReportData(payload: string, keyBase64: string): string {
+  return decryptValue(payload, keyBase64, LP_AAD);
 }

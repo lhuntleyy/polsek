@@ -140,7 +140,7 @@ const DEMO_TICKETS: SeedTicket[] = [
     assigneeUsername: "urc"
   },
   {
-    seq: 6, minutesAgo: 48, category: "tawuran", priority: "P3", status: "ditunda",
+    seq: 6, minutesAgo: 48, category: "tawuran", priority: "P3", status: "diterima",
     title: "Suara petasan sejak pukul 21.00",
     regionId: "region_jakasetia", address: "Jl. Jakasetia RT 02/RW 01",
     lat: -6.2391, lng: 106.9757, accuracy: 28, reporter: "Maya Sari",
@@ -251,6 +251,7 @@ export async function seedDatabase(config: AppConfig, handle: DbHandle): Promise
           jid: config.SIGAP_WA_GROUP_URC_JID,
           purpose: "urc",
           active: true,
+          categories: JSON.stringify(["*"]),
           createdAt: nowIso()
         })
         .run();

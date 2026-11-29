@@ -28,7 +28,7 @@ import { badRequest, conflict, forbidden, notFound } from "../lib/errors.js";
 import { listTicketMedia } from "../lib/media.js";
 import { enqueueOutbox } from "../lib/outbox.js";
 import { sendPushToRoles } from "../lib/push.js";
-import { readSettings } from "../lib/settings.js";
+import { canViewReporterPhone, readSettings } from "../lib/settings.js";
 import { nextTicketNumber } from "../lib/ticket-number.js";
 import {
   groupStatusMessage,
@@ -36,6 +36,9 @@ import {
   resolveReporterJid
 } from "../lib/wa-status.js";
 import { dispatchTicketToUrc } from "../bot/conversation.js";
+import { AUTO_BLOCK_NOTICE, guardEmergencySpam } from "../lib/spam-guard.js";
+import { CONFIRMABLE_STATUSES, requestConfirmation } from "../lib/confirmation.js";
+import { groupsForTicket } from "../lib/group-routing.js";
 
 interface Cursor {
   createdAt: string;
@@ -297,12 +300,15 @@ export function registerTicketRoutes(app: FastifyInstance): void {
   app.post(
     "/api/tickets/:id/reveal-phone",
     {
-      preHandler: app.requireRole("piket", "pawas", "kapolsek", "admin", "urc"),
+      preHandler: app.authenticate,
       config: { rateLimit: { max: 30, timeWindow: "1 minute" } }
     },
     async (request) => {
       const user = request.user;
       if (!user) throw notFound("Sesi tidak ditemukan");
+      if (!canViewReporterPhone(readSettings(app.db, app.config), user.role)) {
+        throw forbidden("Role Anda tidak diizinkan melihat nomor telepon pelapor");
+      }
       const { id } = request.params as { id: string };
       const row = app.db
         .select({
@@ -616,6 +622,7 @@ export function registerTicketRoutes(app: FastifyInstance): void {
         patch.internalNote = current.internalNote ? `${current.internalNote}\n${entry}` : entry;
       }
 
+      let spamBlocked = false;
       const runTransition = () => {
         app.db.update(tickets).set(patch).where(eq(tickets.id, id)).run();
         if (input.to === "selesai" && current.status !== "selesai") {
@@ -630,6 +637,12 @@ export function registerTicketRoutes(app: FastifyInstance): void {
             .set({ falseCount: sql`${reporters.falseCount} + 1`, updatedAt: now })
             .where(eq(reporters.id, current.reporterId))
             .run();
+          // Penolakan "palsu" adalah sinyal spam terkuat: bisa memicu blokir otomatis.
+          if (!current.isDemo) {
+            const guard = guardEmergencySpam(app, current.reporterId, "rejected_palsu");
+            // Pemberitahuan blokir dikirim setelah pesan "laporan ditolak" (di bawah).
+            spamBlocked = guard.blocked && guard.verdict !== null;
+          }
         }
         // Buka ulang: batalkan counter reputasi yang dulu ditambahkan saat
         // tiket ditutup, supaya penutupan berikutnya tidak menghitung ganda.
@@ -695,26 +708,21 @@ export function registerTicketRoutes(app: FastifyInstance): void {
                 .get()?.name
             : undefined;
         const actorName = assigneeName ?? user.name;
-        const urcJid = readSettings(app.db, app.config).waGroupUrcJid;
         if (
-          urcJid &&
           current.ackAt &&
           !current.isDemo &&
           (["otw", "ditkp", "selesai", "ditunda", "ditolak"] as TicketStatus[]).includes(input.to)
         ) {
-          enqueueOutbox(app.db, {
-            targetJid: urcJid,
-            kind: "text",
-            payload: {
-              text: groupStatusMessage(
-                current.ticketNo,
-                input.to,
-                input.note ?? input.reason ?? null,
-                0,
-                actorName
-              )
-            }
-          });
+          const statusText = groupStatusMessage(
+            current.ticketNo,
+            input.to,
+            input.note ?? input.reason ?? null,
+            0,
+            actorName
+          );
+          for (const targetJid of groupsForTicket(app, current)) {
+            enqueueOutbox(app.db, { targetJid, kind: "text", payload: { text: statusText } });
+          }
         }
 
         if (!current.isDemo) {
@@ -739,6 +747,9 @@ export function registerTicketRoutes(app: FastifyInstance): void {
                 )
               }
             });
+            if (spamBlocked) {
+              enqueueOutbox(app.db, { targetJid, kind: "text", payload: { text: AUTO_BLOCK_NOTICE } });
+            }
           }
         }
       };
@@ -749,6 +760,31 @@ export function registerTicketRoutes(app: FastifyInstance): void {
 
       broadcastTicket(app, { ...current, status: input.to });
       return getTicketDetail(app, id);
+    }
+  );
+
+  /** Tombol eskalasi: tanya pelapor & anggota penanggap "apakah aduan sudah tertangani?". */
+  app.post(
+    "/api/tickets/:id/confirmation",
+    { preHandler: app.requireRole("piket", "pawas", "admin") },
+    async (request) => {
+      const user = request.user;
+      if (!user) throw notFound("Sesi tidak ditemukan");
+      const { id } = request.params as { id: string };
+      const ticket = app.db.select().from(tickets).where(eq(tickets.id, id)).get();
+      if (!ticket) throw notFound("Tiket tidak ditemukan");
+      if (ticket.isDemo) throw badRequest("Tiket demo tidak mengirim WhatsApp");
+      if (!CONFIRMABLE_STATUSES.includes(ticket.status as TicketStatus)) {
+        throw badRequest(`Konfirmasi hanya untuk aduan yang sedang ditangani (status ${ticket.status})`);
+      }
+      const sent = app.sqlite.transaction(() =>
+        requestConfirmation(app, ticket, { includeResponder: true, source: "manual", actorId: user.id })
+      )();
+      if (!sent.reporter && !sent.responder) {
+        throw badRequest("Nomor pelapor maupun petugas penanggap tidak tersedia");
+      }
+      broadcastTicket(app, ticket);
+      return { ...sent, detail: getTicketDetail(app, id) };
     }
   );
 

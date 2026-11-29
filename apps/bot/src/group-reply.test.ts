@@ -37,7 +37,6 @@ describe("replyToGroupCommand", () => {
     ["sampai", "/tiba DEMO-261123-014"],
     ["selesai", "/selesai DEMO-261123-014"],
     ["selesai, warga sudah damai", "/selesai DEMO-261123-014 warga sudah damai"],
-    ["tunda menunggu unit", "/tunda DEMO-261123-014 menunggu unit"],
     ["status", "/status DEMO-261123-014"],
     ["/otw", "/otw DEMO-261123-014"],
     ["/otw 014", "/otw DEMO-261123-014"],
@@ -55,6 +54,8 @@ describe("replyToGroupCommand", () => {
 
   it("ignores empty replies and free chat on bot status messages", () => {
     expect(replyToGroupCommand("", FORWARD)).toBeNull();
+    // Status ditunda sudah dihapus: "tunda ..." tidak boleh berubah jadi OTW.
+    expect(replyToGroupCommand("tunda menunggu unit", FORWARD)).toBeNull();
     expect(
       replyToGroupCommand("mantap", "🚓 DEMO-261123-014 — *Bripka Andi* sedang jalan ke TKP.")
     ).toBeNull();

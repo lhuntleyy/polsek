@@ -133,6 +133,9 @@ export const settingsPatchSchema = z
     escalation_kapolsek_seconds: z.number().int().positive().max(86400).optional(),
     alarm_sound_required: z.boolean().optional(),
     pii_masking: z.boolean().optional(),
+    emergency_spam_guard: z.boolean().optional(),
+    emergency_spam_block_days: z.number().int().min(0).max(365).optional(),
+    phone_view_roles: z.array(z.enum(ROLES)).max(ROLES.length).optional(),
     menu_hidden: z
       .partialRecord(z.enum(ROLES), z.array(z.enum(MENU_IDS)).max(MENU_IDS.length))
       .optional()

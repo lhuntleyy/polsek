@@ -31,27 +31,41 @@ import { badRequest, notFound } from "../lib/errors.js";
 import { runDailyDigest } from "../lib/digest.js";
 import type { GatewayCommand } from "../lib/gateway-state.js";
 import { readSettings } from "../lib/settings.js";
+import { GROUP_CATEGORY_VALUES, parseGroupCategories } from "../lib/group-routing.js";
+
+/** Jenis aduan per grup; "*" (semua jenis) tidak digabung dengan jenis lain. */
+const groupCategoriesSchema = z
+  .array(z.enum(GROUP_CATEGORY_VALUES))
+  .max(GROUP_CATEGORY_VALUES.length)
+  .transform((values) => (values.includes("*") ? ["*"] : [...new Set(values)]));
+
+const groupJidSchema = z
+  .string()
+  .trim()
+  .min(5)
+  .max(160)
+  .transform(toWhatsAppGroupJid)
+  .refine(
+    (value) => /^\d{8,24}@g\.us$/.test(value),
+    "ID grup tidak valid. Masukkan angka ID grup atau JID ...@g.us"
+  );
 
 const groupCreateSchema = z.object({
   name: z.string().trim().min(2).max(120),
-  jid: z
-    .string()
-    .trim()
-    .min(5)
-    .max(160)
-    .transform(toWhatsAppGroupJid)
-    .refine(
-      (value) => /^\d{8,24}@g\.us$/.test(value),
-      "ID grup tidak valid. Masukkan angka ID grup atau JID ...@g.us"
-    ),
+  jid: groupJidSchema,
   purpose: z.enum(["urc", "bhabin", "lain"]).default("urc"),
-  active: z.boolean().default(true)
+  active: z.boolean().default(true),
+  /** Kosong = belum menerima aduan apa pun. */
+  categories: groupCategoriesSchema.optional()
 });
 
 const groupUpdateSchema = z
   .object({
     name: z.string().trim().min(2).max(120).optional(),
-    active: z.boolean().optional()
+    jid: groupJidSchema.optional(),
+    purpose: z.enum(["urc", "bhabin", "lain"]).optional(),
+    active: z.boolean().optional(),
+    categories: groupCategoriesSchema.optional()
   })
   .strict();
 
@@ -282,6 +296,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
         .where(eq(waGroups.unitId, DEFAULT_UNIT_ID))
         .orderBy(desc(waGroups.createdAt))
         .all()
+        .map((row) => ({ ...row, categories: parseGroupCategories(row.categories) }))
     })
   );
 
@@ -306,6 +321,8 @@ export function registerSystemRoutes(app: FastifyInstance): void {
           jid: input.jid,
           purpose: input.purpose,
           active: input.active,
+          // Grup URC baru default menerima semua jenis aduan.
+          categories: JSON.stringify(input.categories ?? (input.purpose === "urc" ? ["*"] : [])),
           createdAt: now
         })
         .run();
@@ -343,6 +360,13 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       const patch: Record<string, unknown> = {};
       if (input.name !== undefined) patch.name = input.name;
       if (input.active !== undefined) patch.active = input.active;
+      if (input.categories !== undefined) patch.categories = JSON.stringify(input.categories);
+      if (input.purpose !== undefined) patch.purpose = input.purpose;
+      if (input.jid !== undefined && input.jid !== existing.jid) {
+        const taken = app.db.select({ id: waGroups.id }).from(waGroups).where(eq(waGroups.jid, input.jid)).get();
+        if (taken) throw badRequest("ID grup sudah dipakai grup lain");
+        patch.jid = input.jid;
+      }
       if (Object.keys(patch).length > 0) {
         app.db.update(waGroups).set(patch).where(eq(waGroups.id, id)).run();
       }
@@ -367,6 +391,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       const rows = app.db
         .select({
           id: officers.id,
+          username: officers.username,
           name: officers.name,
           rank: officers.rank,
           role: officers.role,

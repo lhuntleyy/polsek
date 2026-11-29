@@ -13,7 +13,8 @@ const ROLE_ROWS: Array<{ role: Role; label: string }> = [
 
 const SHORT_LABEL: Record<MenuId, string> = {
   live: "Live",
-  reports: "Laporan",
+  reports: "Aduan",
+  lp: "LP",
   map: "Peta",
   analytics: "Analitik",
   data: "Data",

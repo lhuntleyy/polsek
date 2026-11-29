@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import type { AppConfig } from "@sigap/config";
-import { sanitizeMenuHidden, type MenuHidden, type SettingsPatch } from "@sigap/core";
+import { ROLES, sanitizeMenuHidden, type MenuHidden, type Role, type SettingsPatch } from "@sigap/core";
 import type { Db } from "../db/client.js";
 import { settings } from "../db/schema.js";
 import { DEFAULT_UNIT_ID } from "./constants.js";
@@ -21,6 +21,12 @@ export interface UnitSettings {
   escalationKapolsekSeconds: number;
   alarmSoundRequired: boolean;
   piiMasking: boolean;
+  /** Deteksi spam laporan darurat + blokir otomatis. */
+  emergencySpamGuard: boolean;
+  /** Lama blokir otomatis (hari); 0 = sampai dibuka admin. */
+  emergencySpamBlockDays: number;
+  /** Role yang boleh melihat nomor telepon pelapor (admin selalu boleh). */
+  phoneViewRoles: Role[];
   /** Menu yang disembunyikan admin per role. */
   menuHidden: MenuHidden;
 }
@@ -42,6 +48,9 @@ export function defaultsFromConfig(config: AppConfig): UnitSettings {
     escalationKapolsekSeconds: config.SIGAP_ESCALATION_KAPOLSEK_SECONDS,
     alarmSoundRequired: true,
     piiMasking: true,
+    emergencySpamGuard: false,
+    emergencySpamBlockDays: 7,
+    phoneViewRoles: ["admin", "kapolsek", "pawas", "piket", "urc"],
     menuHidden: {}
   };
 }
@@ -71,6 +80,12 @@ export function readSettings(db: Db, config: AppConfig): UnitSettings {
     else if (key === "escalation_kapolsek_seconds") result.escalationKapolsekSeconds = Number(row.value) || result.escalationKapolsekSeconds;
     else if (key === "alarm_sound_required") result.alarmSoundRequired = row.value === "true";
     else if (key === "pii_masking") result.piiMasking = row.value === "true";
+    else if (key === "emergency_spam_guard") result.emergencySpamGuard = row.value === "true";
+    else if (key === "phone_view_roles") result.phoneViewRoles = sanitizePhoneRoles(row.value);
+    else if (key === "emergency_spam_block_days") {
+      const days = Number(row.value);
+      if (Number.isFinite(days) && days >= 0) result.emergencySpamBlockDays = Math.floor(days);
+    }
     else if (key === "menu_hidden") {
       try {
         result.menuHidden = sanitizeMenuHidden(JSON.parse(row.value));
@@ -147,4 +162,23 @@ export function writeSettings(
       })
       .run();
   }
+}
+
+/** Baca daftar role dari JSON; admin selalu disertakan agar tidak terkunci. */
+function sanitizePhoneRoles(value: string): Role[] {
+  let parsed: unknown = [];
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    parsed = [];
+  }
+  const roles = Array.isArray(parsed)
+    ? ROLES.filter((role) => parsed instanceof Array && parsed.includes(role))
+    : [];
+  return roles.includes("admin") ? roles : ["admin", ...roles];
+}
+
+/** Boleh melihat nomor telepon pelapor (tidak dimasker)? */
+export function canViewReporterPhone(settings: UnitSettings, role: string): boolean {
+  return role === "admin" || settings.phoneViewRoles.includes(role as Role);
 }

@@ -1,12 +1,13 @@
 import { ROLES, type Role } from "./types.js";
 
 /** Menu navigasi dashboard (urutan = urutan tampil). */
-export const MENU_IDS = ["live", "reports", "map", "analytics", "data", "handover", "system", "guide"] as const;
+export const MENU_IDS = ["live", "reports", "lp", "map", "analytics", "data", "handover", "system", "guide"] as const;
 export type MenuId = (typeof MENU_IDS)[number];
 
 export const MENU_LABELS: Record<MenuId, string> = {
   live: "Live",
-  reports: "Laporan",
+  reports: "Aduan",
+  lp: "Laporan Polisi",
   map: "Peta",
   analytics: "Analitik",
   data: "Data",
@@ -18,6 +19,7 @@ export const MENU_LABELS: Record<MenuId, string> = {
 /** Menu yang memang dibatasi role (RBAC bawaan), terlepas dari pengaturan admin. */
 export const MENU_ROLE_LIMITS: Partial<Record<MenuId, readonly Role[]>> = {
   data: ["admin", "pawas"],
+  lp: ["admin", "pawas", "piket", "kapolsek"],
   handover: ["admin", "kapolsek", "pawas", "piket", "urc"]
 };
 

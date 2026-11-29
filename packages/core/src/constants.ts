@@ -132,9 +132,11 @@ export const SLA_TARGETS: Record<
  */
 export const ALLOWED_TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
   baru: ["diterima", "ditolak", "dibatalkan"],
-  diterima: ["otw", "ditunda", "ditolak"],
-  otw: ["ditkp", "ditunda"],
-  ditkp: ["selesai", "ditunda"],
+  // Status "ditunda" tidak dipakai lagi: tidak ada transisi baru ke ditunda.
+  // Tiket lama yang masih berstatus ditunda tetap bisa dilanjutkan.
+  diterima: ["otw", "ditolak"],
+  otw: ["ditkp"],
+  ditkp: ["selesai"],
   ditunda: ["diterima", "otw", "ditolak"],
   selesai: ["diterima"],
   ditolak: ["diterima"],
@@ -150,12 +152,9 @@ export const TRANSITION_ROLES: Record<string, TransitionActor[]> = {
   "baru->ditolak": ["piket", "pawas", "admin"],
   "baru->dibatalkan": ["reporter", "system"],
   "diterima->otw": ["piket", "urc", "pawas", "admin"],
-  "diterima->ditunda": ["piket", "pawas", "admin"],
   "diterima->ditolak": ["piket", "pawas", "admin"],
   "otw->ditkp": ["urc", "piket", "pawas", "admin"],
-  "otw->ditunda": ["urc", "piket", "pawas", "admin"],
   "ditkp->selesai": ["urc", "piket", "pawas", "admin"],
-  "ditkp->ditunda": ["urc", "piket", "pawas", "admin"],
   "ditunda->diterima": ["piket", "pawas", "admin"],
   "ditunda->otw": ["piket", "pawas", "admin"],
   "ditunda->ditolak": ["piket", "pawas", "admin"],

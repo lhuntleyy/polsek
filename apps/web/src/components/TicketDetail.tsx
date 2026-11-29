@@ -54,12 +54,9 @@ const ROLE_TRANSITIONS: Record<string, Role[]> = {
   "baru->diterima": ["piket", "pawas", "admin"],
   "baru->ditolak": ["piket", "pawas", "admin"],
   "diterima->otw": ["piket", "urc", "pawas", "admin"],
-  "diterima->ditunda": ["piket", "pawas", "admin"],
   "diterima->ditolak": ["piket", "pawas", "admin"],
   "otw->ditkp": ["urc", "piket", "pawas", "admin"],
-  "otw->ditunda": ["urc", "piket", "pawas", "admin"],
   "ditkp->selesai": ["urc", "piket", "pawas", "admin"],
-  "ditkp->ditunda": ["urc", "piket", "pawas", "admin"],
   "ditunda->diterima": ["piket", "pawas", "admin"],
   "ditunda->ditolak": ["piket", "pawas", "admin"],
   "selesai->diterima": ["pawas", "admin"],
@@ -84,6 +81,8 @@ interface TicketDetailProps {
   onNote: (text: string) => Promise<void>;
   onOpenTicket: (id: string) => void;
   onMerged: () => void;
+  /** Tampilan lebar (pop-up di tengah): isi dibagi dua kolom. */
+  wide?: boolean;
 }
 
 function eventLabel(event: TicketDetailType["events"][number]): string {
@@ -300,13 +299,13 @@ export function TicketDetail({
   onTransition,
   onNote,
   onOpenTicket,
-  onMerged
+  onMerged,
+  wide = false
 }: TicketDetailProps) {
   const [noteText, setNoteText] = useState("");
   const [closeNote, setCloseNote] = useState("");
   const [assigneeId, setAssigneeId] = useState("");
-  const [actionMode, setActionMode] = useState<null | "tunda" | "tolak">(null);
-  const [delayNote, setDelayNote] = useState("");
+  const [actionMode, setActionMode] = useState<null | "tolak">(null);
   const [rejectReason, setRejectReason] = useState<string>("tidak_dapat_diverifikasi");
   const [rejectNote, setRejectNote] = useState("");
   const [copyState, setCopyState] = useState(false);
@@ -314,7 +313,13 @@ export function TicketDetail({
   const [revealedPhone, setRevealedPhone] = useState<string | null>(null);
   const [revealing, setRevealing] = useState(false);
   const [phoneError, setPhoneError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [confirmMessage, setConfirmMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const ticket = detail?.ticket ?? null;
+
+  useEffect(() => {
+    setConfirmMessage(null);
+  }, [ticket?.id]);
   const ticketMedia = detail?.media ?? [];
 
   useEffect(() => {
@@ -322,7 +327,6 @@ export function TicketDetail({
     setCloseNote("");
     setAssigneeId(ticket?.assignedTo ?? "");
     setActionMode(null);
-    setDelayNote("");
     setRejectReason("tidak_dapat_diverifikasi");
     setRejectNote("");
     setCopyState(false);
@@ -369,11 +373,36 @@ export function TicketDetail({
   const priority = PRIORITY_META[ticket.priority];
   const next = primaryNext(ticket.status);
   const canPrimary = Boolean(next && canRoleTransition(ticket.status, next, userRole));
-  const canDelay = canRoleTransition(ticket.status, "ditunda", userRole);
   const canReject = canRoleTransition(ticket.status, "ditolak", userRole);
   const canReopen =
     (ticket.status === "selesai" || ticket.status === "ditolak") &&
     canRoleTransition(ticket.status, "diterima", userRole);
+  const canConfirm =
+    ["piket", "pawas", "admin"].includes(userRole) &&
+    ["diterima", "otw", "ditkp", "ditunda"].includes(ticket.status) &&
+    !ticket.isDemo;
+
+  async function handleConfirm() {
+    if (!ticket) return;
+    const ok = window.confirm(
+      `Kirim WhatsApp "apakah aduan ini sudah tertangani?" ke pelapor${
+        ticket.assignee ? ` dan ${ticket.assignee}` : ""
+      }?\nJika pelapor tidak membalas dalam 24 jam, aduan dianggap selesai.`
+    );
+    if (!ok) return;
+    setConfirming(true);
+    setConfirmMessage(null);
+    try {
+      const result = await api.requestConfirmation(ticket.id);
+      const who = [result.reporter ? "pelapor" : null, result.responder].filter(Boolean).join(" & ");
+      setConfirmMessage({ ok: true, text: `Terkirim ke ${who}. Menunggu balasan IYA/TIDAK.` });
+      onMerged();
+    } catch (cause) {
+      setConfirmMessage({ ok: false, text: cause instanceof Error ? cause.message : "Gagal mengirim." });
+    } finally {
+      setConfirming(false);
+    }
+  }
   const assignableOfficers = officers.filter(
     (officer) => officer.active && ["urc", "piket", "bhabin"].includes(officer.role)
   );
@@ -404,18 +433,6 @@ export function TicketDetail({
       await onTransition(next);
     } catch {
       // App already shows the failure toast.
-    }
-  }
-
-  async function handleDelay() {
-    const note = delayNote.trim();
-    if (!note) return;
-    try {
-      await onTransition("ditunda", { note });
-      setDelayNote("");
-      setActionMode(null);
-    } catch {
-      // Toast shown by parent.
     }
   }
 
@@ -477,7 +494,7 @@ export function TicketDetail({
   }
 
   return (
-    <aside className="panel detail-panel" aria-label="Detail tiket">
+    <aside className={`panel detail-panel ${wide ? "is-wide" : ""}`} aria-label="Detail tiket">
       <div className="detail-head">
         <div className="detail-id-row">
           <span className="detail-id">{ticket.ticketNo}</span>
@@ -529,7 +546,10 @@ export function TicketDetail({
           </div>
         ) : null}
 
-        <div className="detail-section">
+        {/* Mode lebar: kolom kiri (pelapor, deskripsi, riwayat, catatan) & kanan (lokasi, media).
+            Mode sempit (Live): urutan asli dipulihkan lewat CSS order. */}
+        <div className="detail-col detail-col-main">
+        <div className="detail-section sec-reporter">
           <div className="detail-section-title">Pelapor</div>
           <div className="person-card">
             <span className="avatar">{initials(ticket.reporter.name)}</span>
@@ -575,7 +595,69 @@ export function TicketDetail({
           </div>
         </div>
 
-        <div className="detail-section">
+        <div className="detail-section sec-description">
+          <div className="detail-section-title">Deskripsi</div>
+          <div className="description">{ticket.description ?? "Tidak ada deskripsi."}</div>
+        </div>
+
+        <div className="sec-duplicates">
+          <DuplicatesPanel ticket={ticket} onOpenTicket={onOpenTicket} onMerged={onMerged} />
+        </div>
+
+        <div className="detail-section sec-history">
+          <div className="detail-section-title">Riwayat</div>
+          <ul className="timeline">
+            {detail?.events.map((event, index) => (
+              <li
+                key={event.id}
+                className={index === (detail.events.length - 1) ? "is-current" : ""}
+              >
+                <div className="tl-rail">
+                  <span className="tl-dot" />
+                  <span className="tl-line" />
+                </div>
+                <div className="tl-body">
+                  <div className="tl-label">{eventLabel(event)}</div>
+                  <div className="tl-meta">
+                    {formatWib(event.createdAt)} WIB ·{" "}
+                    {event.actorType === "system" ? "SIGAP" : "Petugas"}
+                    {event.note ? ` · ${event.note}` : ""}
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <div className="detail-section sec-notes">
+          <div className="detail-section-title">Catatan internal</div>
+          {ticket.internalNote ? <div className="note-history">{ticket.internalNote}</div> : null}
+          <div className="note-box">
+            <input
+              value={noteText}
+              onChange={(event) => setNoteText(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void handleNote();
+                }
+              }}
+              placeholder="Tambah catatan (hanya petugas)..."
+            />
+            <button
+              className="icon-btn"
+              type="button"
+              onClick={() => void handleNote()}
+              disabled={busy || !noteText.trim()}
+              title="Simpan catatan"
+            >
+              <Send size={14} />
+            </button>
+          </div>
+        </div>
+        </div>
+        <div className="detail-col detail-col-side">
+        <div className="detail-section sec-location">
           <div className="detail-section-title">Lokasi kejadian</div>
           <div className="location-card">
             <div className="location-visual">
@@ -608,14 +690,7 @@ export function TicketDetail({
           </div>
         </div>
 
-        <div className="detail-section">
-          <div className="detail-section-title">Deskripsi</div>
-          <div className="description">{ticket.description ?? "Tidak ada deskripsi."}</div>
-        </div>
-
-        <DuplicatesPanel ticket={ticket} onOpenTicket={onOpenTicket} onMerged={onMerged} />
-
-        <div className="detail-section">
+        <div className="detail-section sec-media">
           <div className="detail-section-title">
             Media
             {ticketMedia.length > 0 ? (
@@ -636,56 +711,6 @@ export function TicketDetail({
           )}
         </div>
 
-        <div className="detail-section">
-          <div className="detail-section-title">Riwayat</div>
-          <ul className="timeline">
-            {detail?.events.map((event, index) => (
-              <li
-                key={event.id}
-                className={index === (detail.events.length - 1) ? "is-current" : ""}
-              >
-                <div className="tl-rail">
-                  <span className="tl-dot" />
-                  <span className="tl-line" />
-                </div>
-                <div className="tl-body">
-                  <div className="tl-label">{eventLabel(event)}</div>
-                  <div className="tl-meta">
-                    {formatWib(event.createdAt)} WIB ·{" "}
-                    {event.actorType === "system" ? "SIGAP" : "Petugas"}
-                    {event.note ? ` · ${event.note}` : ""}
-                  </div>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        <div className="detail-section">
-          <div className="detail-section-title">Catatan internal</div>
-          {ticket.internalNote ? <div className="note-history">{ticket.internalNote}</div> : null}
-          <div className="note-box">
-            <input
-              value={noteText}
-              onChange={(event) => setNoteText(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  void handleNote();
-                }
-              }}
-              placeholder="Tambah catatan (hanya petugas)..."
-            />
-            <button
-              className="icon-btn"
-              type="button"
-              onClick={() => void handleNote()}
-              disabled={busy || !noteText.trim()}
-              title="Simpan catatan"
-            >
-              <Send size={14} />
-            </button>
-          </div>
         </div>
       </div>
 
@@ -714,35 +739,6 @@ export function TicketDetail({
               </option>
             ))}
           </select>
-        ) : null}
-        {actionMode === "tunda" ? (
-          <div style={{ marginBottom: 8, display: "grid", gap: 6 }}>
-            <textarea
-              className="textarea"
-              rows={2}
-              value={delayNote}
-              onChange={(event) => setDelayNote(event.target.value)}
-              placeholder="Alasan penundaan wajib diisi..."
-            />
-            <div className="action-row">
-              <button
-                className="btn btn-primary"
-                type="button"
-                disabled={busy || !delayNote.trim()}
-                onClick={() => void handleDelay()}
-              >
-                Simpan Tunda
-              </button>
-              <button
-                className="btn btn-ghost"
-                type="button"
-                disabled={busy}
-                onClick={() => setActionMode(null)}
-              >
-                Batal
-              </button>
-            </div>
-          </div>
         ) : null}
         {actionMode === "tolak" ? (
           <div style={{ marginBottom: 8, display: "grid", gap: 6 }}>
@@ -812,16 +808,6 @@ export function TicketDetail({
               Tiket Final
             </button>
           )}
-          {canDelay ? (
-            <button
-              className="btn btn-ghost"
-              type="button"
-              disabled={busy}
-              onClick={() => setActionMode((prev) => (prev === "tunda" ? null : "tunda"))}
-            >
-              Tunda
-            </button>
-          ) : null}
           {canReject ? (
             <button
               className="btn btn-danger-ghost"
@@ -833,6 +819,25 @@ export function TicketDetail({
             </button>
           ) : null}
         </div>
+        {canConfirm ? (
+          <div className="confirm-row">
+            <button
+              className="btn btn-ghost"
+              type="button"
+              disabled={busy || confirming}
+              onClick={() => void handleConfirm()}
+              title="Kirim pertanyaan konfirmasi via WhatsApp ke pelapor dan petugas yang menanggapi"
+            >
+              {confirming ? <Loader2 className="spin" size={14} /> : <MessageSquare size={14} />}
+              Eskalasi: tanya sudah tertangani?
+            </button>
+            {confirmMessage ? (
+              <span className={confirmMessage.ok ? "confirm-ok" : "confirm-error"}>{confirmMessage.text}</span>
+            ) : (
+              <span className="fine">Otomatis dikirim ke pelapor 12 jam setelah OTW.</span>
+            )}
+          </div>
+        ) : null}
         <div className="fine">Semua aksi tercatat di audit log. P1 dieskalasi otomatis.</div>
       </div>
 

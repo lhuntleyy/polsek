@@ -7,6 +7,7 @@ import {
   BellOff,
   BookOpen,
   Database,
+  FileSignature,
   FileText,
   LogOut,
   Map,
@@ -33,7 +34,14 @@ const VIEWS: Array<{
   roles?: Role[];
 }> = [
   { id: "live", label: "Live", title: "Live Board", icon: Activity },
-  { id: "reports", label: "Laporan", title: "Laporan Masuk", icon: FileText },
+  { id: "reports", label: "Aduan", title: "Aduan Masuk", icon: FileText },
+  {
+    id: "lp",
+    label: "LP",
+    title: "Laporan Polisi",
+    icon: FileSignature,
+    roles: ["admin", "pawas", "piket", "kapolsek"]
+  },
   { id: "map", label: "Peta", title: "Peta Wilkum", icon: Map },
   { id: "analytics", label: "Analitik", title: "Analitik", icon: BarChart3 },
   {
@@ -56,7 +64,8 @@ const VIEWS: Array<{
 
 const VIEW_SUBTITLE: Record<View, string> = {
   live: "ini ringkasan piket hari ini.",
-  reports: "semua laporan yang sudah masuk.",
+  reports: "semua aduan yang sudah masuk.",
+  lp: "pembuatan dan cetak Laporan Polisi.",
   map: "sebaran laporan di wilayah hukum.",
   analytics: "tren laporan dan kinerja respons.",
   data: "data tiket, wilayah, dan registry.",

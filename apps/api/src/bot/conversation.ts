@@ -36,7 +36,16 @@ import { getMediaRow, linkMediaToTicket, listTicketMedia } from "../lib/media.js
 import { enqueueOutbox, type OutboxDraft } from "../lib/outbox.js";
 import { sendPushToRoles } from "../lib/push.js";
 import { readSettings } from "../lib/settings.js";
+import {
+  AUTO_BLOCK_NOTICE,
+  guardEmergencySpam,
+  isReporterBlocked,
+  recordSpamSignal,
+  textFingerprint
+} from "../lib/spam-guard.js";
 import { nextTicketNumber } from "../lib/ticket-number.js";
+import { handleConfirmationReply } from "../lib/confirmation.js";
+import { groupsForTicket } from "../lib/group-routing.js";
 import {
   groupStatusMessage,
   reporterStatusMessage,
@@ -176,9 +185,11 @@ export function dispatchTicketToUrc(
   options: { emergency?: boolean } = {}
 ): number {
   const settings = readSettings(app.db, app.config);
-  if (!settings.waGroupUrcJid) return 0;
   const ticket = app.db.select().from(tickets).where(eq(tickets.id, ticketId)).get();
   if (!ticket) return 0;
+  // Diteruskan ke semua grup yang memilih jenis aduan ini (atau grup URC utama).
+  const targets = groupsForTicket(app, ticket);
+  if (targets.length === 0) return 0;
   const reporter = app.db.select().from(reporters).where(eq(reporters.id, ticket.reporterId)).get();
   const phoneDisplay = reporter
     ? reporterPhoneDisplay(reporter, app.config.SIGAP_PHONE_KEY, settings.piiMasking)
@@ -218,10 +229,10 @@ export function dispatchTicketToUrc(
   ]
     .filter(Boolean)
     .join("\n");
-  const drafts = [
-    reply(settings.waGroupUrcJid, text),
-    ...groupMediaDrafts(app, ticket.id, ticket.ticketNo, settings.waGroupUrcJid)
-  ];
+  const drafts = targets.flatMap((groupJid) => [
+    reply(groupJid, text),
+    ...groupMediaDrafts(app, ticket.id, ticket.ticketNo, groupJid)
+  ]);
   for (const draft of drafts) enqueueOutbox(app.db, draft);
   app.db
     .insert(ticketEvents)
@@ -232,9 +243,7 @@ export function dispatchTicketToUrc(
       actorId: null,
       fromStatus: ticket.status,
       toStatus: ticket.status,
-      note: options.emergency
-        ? "Darurat: langsung diteruskan ke grup URC"
-        : "Diteruskan ke grup URC setelah diterima piket",
+      note: `${options.emergency ? "Darurat: langsung diteruskan" : "Diteruskan setelah diterima piket"} ke ${targets.length} grup WhatsApp`,
       createdAt: new Date().toISOString()
     })
     .run();
@@ -248,8 +257,8 @@ export function dispatchTicketToUrc(
  * Bila grup URC belum diatur, tiket tetap "baru" dan menunggu piket.
  */
 function autoDispatchEmergency(app: FastifyInstance, ticketId: string): boolean {
-  const settings = readSettings(app.db, app.config);
-  if (!settings.waGroupUrcJid) return false;
+  const current = app.db.select().from(tickets).where(eq(tickets.id, ticketId)).get();
+  if (!current || groupsForTicket(app, current).length === 0) return false;
   const now = new Date().toISOString();
   app.db
     .update(tickets)
@@ -727,9 +736,8 @@ function updateTicketLocation(
       createdAt: now
     })
     .run();
-  const settings = readSettings(app.db, app.config);
   const ticket = app.db.select().from(tickets).where(eq(tickets.id, ticketId)).get();
-  if (settings.waGroupUrcJid && ticket?.ackAt) {
+  if (ticket?.ackAt) {
     const regionName = ticket.regionId
       ? (app.db.select().from(regions).where(eq(regions.id, ticket.regionId)).get()?.name ?? null)
       : null;
@@ -739,17 +747,12 @@ function updateTicketLocation(
         : ticket.address && looksLikeLink(ticket.address)
           ? ticket.address
           : "-";
-    enqueueOutbox(
-      app.db,
-      reply(
-        settings.waGroupUrcJid,
-        [
-          `📍 Update lokasi #${ticket.ticketNo}`,
-          `Lokasi: ${[ticket.address, regionName ? `Desa/Kel. ${regionName}` : null].filter(Boolean).join(" · ") || "-"}`,
-          `Peta: ${peta}`
-        ].join("\n")
-      )
-    );
+    const body = [
+      `📍 Update lokasi #${ticket.ticketNo}`,
+      `Lokasi: ${[ticket.address, regionName ? `Desa/Kel. ${regionName}` : null].filter(Boolean).join(" · ") || "-"}`,
+      `Peta: ${peta}`
+    ].join("\n");
+    for (const groupJid of groupsForTicket(app, ticket)) enqueueOutbox(app.db, reply(groupJid, body));
   }
 }
 
@@ -794,18 +797,19 @@ function markOutsideEmergencyTicket(
       createdAt: now
     })
     .run();
-  const settings = readSettings(app.db, app.config);
-  if (settings.waGroupUrcJid && ticket.ackAt) {
+  if (ticket.ackAt) {
     const maps =
       context.lat !== undefined && context.lng !== undefined
         ? `https://maps.google.com/?q=${context.lat},${context.lng}`
         : "-";
-    replies.push(
-      reply(
-        settings.waGroupUrcJid,
-        `⚠️ ${ticket.ticketNo} — lokasi terdeteksi di luar wilkum (${maps}). Tiket TETAP AKTIF, piket mohon verifikasi.`
-      )
-    );
+    for (const groupJid of groupsForTicket(app, ticket)) {
+      replies.push(
+        reply(
+          groupJid,
+          `⚠️ ${ticket.ticketNo} — lokasi terdeteksi di luar wilkum (${maps}). Tiket TETAP AKTIF, piket mohon verifikasi.`
+        )
+      );
+    }
   }
   hooks.push(() => {
     app.bus.broadcast("ticket.updated", {
@@ -972,8 +976,12 @@ export function handleInbound(
   app: FastifyInstance,
   input: NormalizedInbound
 ): ConversationResult {
+  // Balasan IYA/TIDAK untuk konfirmasi "aduan sudah tertangani?" didahulukan.
+  const confirmation = handleConfirmationReply(app, input);
+  if (confirmation) return confirmation;
   const result = handleInboundCore(app, input);
-  if (input.isGroup) return result;
+  // Nomor yang diblokir/terdeteksi spam tidak dibalas apa pun, termasuk peringatan banjir.
+  if (input.isGroup || result.reason === "blocked_silent") return result;
   const count = recentInboundCount(app, input.chatJid);
   if (count <= FLOOD_MAX_PER_MINUTE) return result;
   const others = result.replies.filter((draft) => draft.targetJid !== input.chatJid);
@@ -1120,10 +1128,21 @@ function handleInboundCore(
     }
   };
 
+  /** Catat sinyal spam darurat; bila nomor jadi diblokir, hentikan alur darurat. */
+  const spamBlocked = (kind: "emergency_start" | "emergency_junk", detail: string | null) => {
+    recordSpamSignal(app, reporter.id, kind, detail);
+    if (!guardEmergencySpam(app, reporter.id, kind).blocked) return null;
+    saveConversation(app, conversation.id, "IDLE", {}, reporter.id);
+    replies.push(reply(input.chatJid, AUTO_BLOCK_NOTICE));
+    return { replies, reason: "spam_blocked" } satisfies ConversationResult;
+  };
+
   const startEmergency = (
     sourceText: string,
     base: ConversationContext
   ): ConversationResult => {
+    const blockedNow = spamBlocked("emergency_start", textFingerprint(sourceText));
+    if (blockedNow) return blockedNow;
     if (rateLimited(app, reporter.id)) {
       replies.push(
         reply(
@@ -1156,7 +1175,7 @@ function handleInboundCore(
   };
 
   if (
-    reporter.blockedAt &&
+    isReporterBlocked(app, reporter) &&
     !(upper === "STATUS" || /^STATUS\s+[A-Z0-9-]+$/i.test(text)) &&
     upper !== "BANTU" &&
     upper !== "HELP"
@@ -1175,7 +1194,7 @@ function handleInboundCore(
     replies.push(
       reply(
         input.chatJid,
-        "Nomor ini diblokir dari pembuatan laporan baru. Silakan hubungi SPKT Polsek untuk klarifikasi."
+        "Nomor ini diblokir dari pembuatan laporan baru. Silakan hubungi SPKT Polsek untuk klarifikasi. Untuk darurat nyawa, segera telepon 110."
       )
     );
     return { replies };
@@ -1274,24 +1293,19 @@ function handleInboundCore(
           waChatJid: input.chatJid
         })
       );
-      const settings = readSettings(app.db, app.config);
       const emergencyTicket = app.db
-        .select({ ticketNo: tickets.ticketNo, ackAt: tickets.ackAt })
+        .select({ ticketNo: tickets.ticketNo, ackAt: tickets.ackAt, category: tickets.category })
         .from(tickets)
         .where(eq(tickets.id, context.emergencyTicketId))
         .get();
       // Media hanya diteruskan ke grup bila tiket sudah diteruskan (diterima
       // piket, atau darurat yang diterima otomatis).
-      if (settings.waGroupUrcJid && emergencyTicket?.ackAt) {
-        replies.push(
-          ...groupMediaDrafts(
-            app,
-            context.emergencyTicketId,
-            emergencyTicket.ticketNo,
-            settings.waGroupUrcJid,
-            input.mediaIds
-          )
-        );
+      if (emergencyTicket?.ackAt) {
+        for (const groupJid of groupsForTicket(app, emergencyTicket)) {
+          replies.push(
+            ...groupMediaDrafts(app, context.emergencyTicketId, emergencyTicket.ticketNo, groupJid, input.mediaIds)
+          );
+        }
       }
     }
   }
@@ -1656,6 +1670,8 @@ function handleInboundCore(
         }
         return advanceEmergency();
       }
+      const blockedNow = spamBlocked("emergency_junk", null);
+      if (blockedNow) return blockedNow;
       replies.push(reply(input.chatJid, `Keterangan belum jelas. ${emergencyDescPrompt()}`));
       return { replies };
     }
@@ -1997,7 +2013,7 @@ export function handleGroupCommand(
     };
   }
 
-  const match = /^\/(otw|tiba|selesai|tunda|status|tanggap)\s+([A-Za-z0-9-]+)\s*([\s\S]*)$/i.exec(
+  const match = /^\/(otw|tiba|selesai|status|tanggap)\s+([A-Za-z0-9-]+)\s*([\s\S]*)$/i.exec(
     trimmed
   );
   if (!match) return { replies: [], reason: "invalid_command" };
@@ -2057,14 +2073,7 @@ export function handleGroupCommand(
     return { replies: [reply(input.groupJid, statusText(ticket, readSettings(app.db, app.config).unitTimezone))] };
   }
 
-  const to: TicketStatus =
-    command === "otw"
-      ? "otw"
-      : command === "tiba"
-        ? "ditkp"
-        : command === "selesai"
-          ? "selesai"
-          : "ditunda";
+  const to: TicketStatus = command === "otw" ? "otw" : command === "tiba" ? "ditkp" : "selesai";
   if (!canTransition(ticket.status as TicketStatus, to, officer.role as Role)) {
     if (isResponse) {
       // Tiket sudah ditanggapi/ditangani anggota lain (atau belum diterima):
@@ -2089,17 +2098,6 @@ export function handleGroupCommand(
       ]
     };
   }
-  if (to === "ditunda" && !note) {
-    return {
-      replies: [
-        reply(
-          input.groupJid,
-          `Sertakan alasan: balas pesan tiket dengan TUNDA <alasan>, atau /tunda ${ref} <alasan>`
-        )
-      ]
-    };
-  }
-
   const attachedMedia =
     command === "selesai"
       ? linkMediaToTicket(app.db, ticket.id, input.mediaIds, { waChatJid: input.groupJid })
@@ -2116,11 +2114,6 @@ export function handleGroupCommand(
   if (to === "selesai") {
     patch.closedAt = now;
     patch.closeNote = note || "Ditangani via grup URC";
-  }
-  if (to === "ditunda") {
-    const stamp = `${formatLocalTime(nowDate, readSettings(app.db, app.config).unitTimezone)} · ${officer.name}`;
-    const entry = `[${stamp}] [DITUNDA] ${note}`;
-    patch.internalNote = ticket.internalNote ? `${ticket.internalNote}\n${entry}` : entry;
   }
 
   app.db.update(tickets).set(patch).where(eq(tickets.id, ticket.id)).run();
@@ -2156,9 +2149,11 @@ export function handleGroupCommand(
     userAgent: null
   });
 
+  // Status dikabarkan ke grup asal perintah dan semua grup lain yang menerima aduan ini.
+  const groupText = groupStatusMessage(ticket.ticketNo, to, note, attachedMedia, officer.name);
   const replies: OutboxDraft[] = [
-    reply(input.groupJid, groupStatusMessage(ticket.ticketNo, to, note, attachedMedia, officer.name))
-  ];
+    ...new Set([input.groupJid, ...groupsForTicket(app, ticket)])
+  ].map((groupJid) => reply(groupJid, groupText));
 
   if (!ticket.isDemo) {
     const reporter = app.db

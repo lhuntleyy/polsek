@@ -4,7 +4,8 @@
  * Anggota cukup me-reply pesan tiket dari bot. Balasan bebas apa pun ke pesan
  * forward tiket ("siap", "meluncur ndan", dst.) berarti anggota itu menanggapi
  * dan menuju lokasi → "/tanggap", dan pelapor dikabari. Kata kunci lama
- * ("otw", "tiba", "selesai", "tunda <alasan>") tetap dikenali.
+ * ("otw", "tiba", "selesai") tetap dikenali. Status "ditunda" tidak dipakai lagi:
+ * reply "tunda ..." diabaikan (tidak dianggap menanggapi/OTW).
  * Nomor tiket diambil dari pesan yang di-reply, lalu balasan diterjemahkan
  * menjadi perintah grup biasa (mis. "/otw DEMO-261123-014") sehingga API
  * memakai validasi yang sama: nomor petugas terdaftar, role, transisi status,
@@ -13,7 +14,7 @@
 
 const TICKET_NO = /\b([A-Z0-9]{2,12}-\d{6}-\d{3,6})\b/i;
 
-type GroupAction = "otw" | "tiba" | "selesai" | "tunda" | "status";
+type GroupAction = "otw" | "tiba" | "selesai" | "status";
 
 const ACTION_PATTERNS: Array<[GroupAction, RegExp]> = [
   ["otw", /^(?:otw|on\s+the\s+way|meluncur|berangkat|menuju\s+tkp)\b/i],
@@ -22,7 +23,6 @@ const ACTION_PATTERNS: Array<[GroupAction, RegExp]> = [
     /^(?:tiba|sampai|(?:sudah|sdh|udah)\s+(?:di\s+)?(?:tkp|tiba|sampai)|di\s*tkp|tkp)\b/i
   ],
   ["selesai", /^(?:selesai|beres|clear|done)\b/i],
-  ["tunda", /^tunda\b/i],
   ["status", /^status\b/i]
 ];
 
@@ -62,6 +62,8 @@ export function replyToGroupCommand(
     rest = rest.replace(/^[-:,.]\s*/, "").trim();
     return [`/${action}`, ticketNo, rest].filter(Boolean).join(" ");
   }
+  // "tunda ..." bukan tanggapan menuju lokasi; status ditunda sudah dihapus.
+  if (/^tunda\b/i.test(body)) return null;
   // Balasan bebas ke forward tiket = menanggapi (menuju lokasi). Reply ke
   // pesan status bot (mis. "🚓 ... sedang jalan ke TKP") tetap diabaikan.
   if (quotedText && isTicketForward(quotedText) && !body.startsWith("/")) {

@@ -12,6 +12,7 @@ import { buildApp } from "./app.js";
 import { decryptTotpSecret, encryptTotpSecret } from "./lib/crypto.js";
 import { hashPassword } from "./lib/auth.js";
 import { runEscalations } from "./lib/escalation.js";
+import { runConfirmations } from "./lib/confirmation.js";
 import { runDailyDigest } from "./lib/digest.js";
 import { nextTicketNumber } from "./lib/ticket-number.js";
 
@@ -1704,6 +1705,60 @@ describe("Phase 5 analytics, export, and admin", () => {
     expect(scheduled.skipped).toBe("already_sent");
   });
 
+  it("lets only admin permanently delete a reporter together with their tickets", async () => {
+    const sender = "6281111111166@s.whatsapp.net";
+    const send = (step: { type: "text" | "location"; text?: string; location?: { lat: number; lng: number } }) =>
+      app.inject({
+        method: "POST",
+        url: "/internal/wa/inbound",
+        headers: internalHeaders(),
+        payload: inbound(sender, step.type, step)
+      });
+    await send({ type: "text", text: "DARURAT gudang terbakar besar" });
+    await send({ type: "text", text: "Pelapor Hapus" });
+    await send({ type: "text", text: "LEWATI" });
+    await send({ type: "location", location: { lat: -6.26, lng: 106.982 } });
+    const reporter = app.sqlite
+      .prepare("SELECT id FROM reporters WHERE wa_jid = ?")
+      .get(sender) as { id: string };
+    const countTickets = () =>
+      (
+        app.sqlite
+          .prepare("SELECT COUNT(*) AS n FROM tickets WHERE reporter_id = ?")
+          .get(reporter.id) as { n: number }
+      ).n;
+    expect(countTickets()).toBe(1);
+
+    const pawasCookie = await loginCookie("pawas", "Demo#12345");
+    const denied = await app.inject({
+      method: "DELETE",
+      url: `/api/reporters/${reporter.id}`,
+      headers: { cookie: pawasCookie }
+    });
+    expect(denied.statusCode).toBe(403);
+
+    const adminCookie = await loginCookie("admin", "Admin#12345");
+    const removed = await app.inject({
+      method: "DELETE",
+      url: `/api/reporters/${reporter.id}`,
+      headers: { cookie: adminCookie }
+    });
+    expect(removed.statusCode).toBe(200);
+    expect(removed.json().tickets).toBe(1);
+    expect(countTickets()).toBe(0);
+    expect(app.sqlite.prepare("SELECT id FROM reporters WHERE id = ?").get(reporter.id)).toBeUndefined();
+    expect(
+      app.sqlite.prepare("SELECT id FROM conversations WHERE wa_jid = ?").get(sender)
+    ).toBeUndefined();
+    expect(
+      app.sqlite.prepare("SELECT id FROM outbound_messages WHERE target_jid = ?").get(sender)
+    ).toBeUndefined();
+    const audit = app.sqlite
+      .prepare("SELECT action FROM audit_logs WHERE action = 'reporter.delete' AND entity_id = ?")
+      .get(reporter.id);
+    expect(audit).toBeTruthy();
+  });
+
   it("enforces reporter block on WhatsApp reports", async () => {
     const sender = "6281111111199@s.whatsapp.net";
     for (const step of [
@@ -2781,15 +2836,14 @@ describe("Audit hardening regressions", () => {
     expect(reopenRes.json().ticket.ackAt).toBe(firstAckAt);
     expect(reopenRes.json().ticket.closedAt).toBeNull();
 
+    // Status ditunda sudah dihapus: transisi ke ditunda ditolak.
     const tundaRes = await app.inject({
       method: "POST",
       url: `/api/tickets/${manual.id}/transition`,
       headers: { cookie },
       payload: { to: "ditunda", note: "Menunggu saksi kunci" }
     });
-    expect(tundaRes.statusCode).toBe(200);
-    expect(tundaRes.json().ticket.internalNote).toContain("[DITUNDA]");
-    expect(tundaRes.json().ticket.internalNote).toContain("Menunggu saksi kunci");
+    expect(tundaRes.statusCode).toBe(403);
 
     const demoRow = app.sqlite
       .prepare("SELECT t.id, t.ticket_no, r.phone_enc FROM tickets t JOIN reporters r ON r.id = t.reporter_id WHERE t.is_demo = 1 AND t.status = 'baru' LIMIT 1")
@@ -3064,3 +3118,882 @@ describe("Audit hardening regressions", () => {
   });
 });
 
+
+describe("Laporan Polisi (LP) & kop surat", () => {
+  const person = (nama: string, nik: string) => ({
+    nama,
+    nik,
+    kewarganegaraan: "Indonesia",
+    jenisKelamin: "Laki-laki",
+    tempatLahir: "Tangerang",
+    tanggalLahir: "2000-01-15",
+    pekerjaan: "Karyawan Swasta",
+    agama: "Islam",
+    alamat: "Jl. Contoh No. 1, Teluknaga"
+  });
+  const regionId = () =>
+    (app.sqlite.prepare("SELECT id FROM regions ORDER BY name LIMIT 1").get() as { id: string }).id;
+  const draft = (reportNo: string) => ({
+    model: "B",
+    reportNo,
+    regionId: regionId(),
+    jenisKejahatan: "Pencurian dengan Kekerasan (Curas)",
+    pelapor: { ...person("Warga Uji Pelapor", "3600000000000001"), hp: "081200000001" },
+    peristiwa: {
+      waktuKejadian: "2026-11-20T04:00",
+      tempatKejadian: "Jl. Contoh, Teluknaga",
+      apaYangTerjadi: "PENCURIAN DENGAN KEKERASAN",
+      terlapor: "DALAM LIDIK",
+      waktuDilaporkan: "2026-11-20T08:08"
+    },
+    korban: [person("Warga Uji Korban", "3600000000000002")],
+    saksi: [person("Warga Uji Saksi", "3600000000000003")],
+    tindakPidana: "Pencurian Dengan Kekerasan, Pasal 479 UU 1/2023",
+    barangBukti: ["1 lembar fotokopi STNK"],
+    uraian: "Uraian singkat kejadian untuk pengujian.",
+    ringkasan: { kerugian: "Rp 30.000.000", motif: "EKONOMI" },
+    penandatangan: { kota: "Tangerang", tanggal: "2026-11-20", penerimaNama: "Petugas Uji" }
+  });
+
+  it("lets admin set the letterhead, and only admin", async () => {
+    const piket = await loginCookie("piket", "Demo#12345");
+    const admin = await loginCookie("admin", "Admin#12345");
+    const letterhead = {
+      lines: ["KEPOLISIAN NEGARA REPUBLIK INDONESIA", "DAERAH UJI", "SEKTOR UJI"],
+      logoDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      numberSuffix: "SPKT/POLSEK UJI/POLRES UJI/POLDA UJI",
+      city: "Tangerang",
+      officeName: "Polsek Uji",
+      signerTitle: "a.n. KA SPKT POLSEK UJI",
+      signerName: "Penandatangan Uji",
+      signerRank: "IPDA NRP 00000000",
+      receiverName: "Penerima Uji",
+      receiverRank: "AIPTU NRP 00000001"
+    };
+    const denied = await app.inject({
+      method: "PUT",
+      url: "/api/letterhead",
+      headers: { cookie: piket },
+      payload: letterhead
+    });
+    expect(denied.statusCode).toBe(403);
+    const saved = await app.inject({
+      method: "PUT",
+      url: "/api/letterhead",
+      headers: { cookie: admin },
+      payload: letterhead
+    });
+    expect(saved.statusCode).toBe(200);
+    const read = await app.inject({ method: "GET", url: "/api/letterhead", headers: { cookie: piket } });
+    expect(read.json().letterhead.lines[2]).toBe("SEKTOR UJI");
+
+    const badLogo = await app.inject({
+      method: "PUT",
+      url: "/api/letterhead",
+      headers: { cookie: admin },
+      payload: { ...letterhead, logoDataUrl: "data:text/html;base64,PHNjcmlwdD4=" }
+    });
+    expect(badLogo.statusCode).toBe(400);
+
+    const next = await app.inject({
+      method: "GET",
+      url: "/api/police-reports/next-number?model=B",
+      headers: { cookie: piket }
+    });
+    expect(next.json().reportNo).toMatch(
+      /^LP\/B\/1\/[IVX]+\/\d{4}\/SPKT\/POLSEK UJI\/POLRES UJI\/POLDA UJI$/
+    );
+  });
+
+  it("creates, encrypts, lists, updates and deletes an LP with role checks", async () => {
+    const piket = await loginCookie("piket", "Demo#12345");
+    const kapolsek = await loginCookie("kapolsek", "Demo#12345");
+    const admin = await loginCookie("admin", "Admin#12345");
+
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/police-reports",
+      headers: { cookie: piket },
+      payload: draft("LP/B/77/XI/2026/SPKT/POLSEK UJI")
+    });
+    expect(created.statusCode).toBe(201);
+    const id = created.json().id as string;
+
+    // NIK tidak tersimpan sebagai teks biasa.
+    const stored = app.sqlite
+      .prepare("SELECT data_enc FROM police_reports WHERE id = ?")
+      .get(id) as { data_enc: string };
+    expect(stored.data_enc).not.toContain("3600000000000002");
+
+    const duplicate = await app.inject({
+      method: "POST",
+      url: "/api/police-reports",
+      headers: { cookie: piket },
+      payload: draft("LP/B/77/XI/2026/SPKT/POLSEK UJI")
+    });
+    expect(duplicate.statusCode).toBe(409);
+
+    const kapolsekCreate = await app.inject({
+      method: "POST",
+      url: "/api/police-reports",
+      headers: { cookie: kapolsek },
+      payload: draft("LP/B/78/XI/2026/SPKT/POLSEK UJI")
+    });
+    expect(kapolsekCreate.statusCode).toBe(403);
+
+    const list = await app.inject({
+      method: "GET",
+      url: "/api/police-reports?q=Pelapor",
+      headers: { cookie: kapolsek }
+    });
+    expect(list.statusCode).toBe(200);
+    expect(list.json().items.some((item: { id: string }) => item.id === id)).toBe(true);
+
+    const detail = await app.inject({
+      method: "GET",
+      url: `/api/police-reports/${id}`,
+      headers: { cookie: kapolsek }
+    });
+    expect(detail.json().report.data.korban[0].nik).toBe("3600000000000002");
+    expect(detail.json().report.data.tindakan).toContain("Membuat Laporan Polisi");
+    expect(
+      app.sqlite
+        .prepare("SELECT id FROM audit_logs WHERE action = 'lp.view' AND entity_id = ?")
+        .get(id)
+    ).toBeTruthy();
+
+    const updated = await app.inject({
+      method: "PUT",
+      url: `/api/police-reports/${id}`,
+      headers: { cookie: piket },
+      payload: { ...draft("LP/B/77/XI/2026/SPKT/POLSEK UJI"), uraian: "Uraian diperbarui." }
+    });
+    expect(updated.statusCode).toBe(200);
+    const after = await app.inject({
+      method: "GET",
+      url: `/api/police-reports/${id}`,
+      headers: { cookie: piket }
+    });
+    expect(after.json().report.data.uraian).toBe("Uraian diperbarui.");
+
+    const piketDelete = await app.inject({
+      method: "DELETE",
+      url: `/api/police-reports/${id}`,
+      headers: { cookie: piket }
+    });
+    expect(piketDelete.statusCode).toBe(403);
+    const adminDelete = await app.inject({
+      method: "DELETE",
+      url: `/api/police-reports/${id}`,
+      headers: { cookie: admin }
+    });
+    expect(adminDelete.statusCode).toBe(200);
+  });
+
+  it("creates a missing-person report (kehilangan orang) with its own numbering", async () => {
+    const piket = await loginCookie("piket", "Demo#12345");
+    const next = await app.inject({
+      method: "GET",
+      url: "/api/police-reports/next-number?kind=kehilangan_orang",
+      headers: { cookie: piket }
+    });
+    expect(next.json().reportNo).toMatch(/^B\/1\/[IVX]+\/\d{4}/);
+    const payload = {
+      kind: "kehilangan_orang",
+      reportNo: next.json().reportNo,
+      waktuLapor: "2026-11-28T10:00",
+      pelapor: { ...person("Warga Uji Pelapor Hilang", "3600000000000011"), hp: "081200000011" },
+      orangHilang: {
+        ...person("Warga Uji Hilang", "3600000000000012"),
+        jenisKelamin: "Perempuan",
+        ciri: "Tinggi badan 155 cm",
+        keterangan: "Meninggalkan rumah sejak dua hari lalu.",
+        fotoDataUrl: "data:image/jpeg;base64,/9j/4AAQSkZJRg=="
+      },
+      penandatangan: { kota: "Teluknaga", tanggal: "2026-11-28", jabatan: "An. KAPOLSEK UJI", nama: "Petugas Uji" }
+    };
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/police-reports",
+      headers: { cookie: piket },
+      payload
+    });
+    expect(created.statusCode).toBe(201);
+    const id = created.json().id as string;
+
+    const list = await app.inject({
+      method: "GET",
+      url: "/api/police-reports?q=Hilang",
+      headers: { cookie: piket }
+    });
+    const row = list.json().items.find((item: { id: string }) => item.id === id);
+    expect(row.kind).toBe("kehilangan_orang");
+    expect(row.incident).toContain("KEHILANGAN ORANG");
+
+    const detail = await app.inject({
+      method: "GET",
+      url: `/api/police-reports/${id}`,
+      headers: { cookie: piket }
+    });
+    expect(detail.json().report.data.kind).toBe("kehilangan_orang");
+    expect(detail.json().report.data.orangHilang.ciri).toBe("Tinggi badan 155 cm");
+    expect(detail.json().report.data.orangHilang.fotoDataUrl).toContain("data:image/jpeg");
+
+    const second = await app.inject({
+      method: "GET",
+      url: "/api/police-reports/next-number?kind=kehilangan_orang",
+      headers: { cookie: piket }
+    });
+    expect(second.json().reportNo).toMatch(/^B\/2\//);
+
+    const badPhoto = await app.inject({
+      method: "POST",
+      url: "/api/police-reports",
+      headers: { cookie: piket },
+      payload: {
+        ...payload,
+        reportNo: "B/99/XI/2026",
+        orangHilang: { ...payload.orangHilang, fotoDataUrl: "data:text/html;base64,PGgxPg==" }
+      }
+    });
+    expect(badPhoto.statusCode).toBe(400);
+  });
+
+  it("requires a registered kelurahan/desa and stores it with the crime type for mapping", async () => {
+    const piket = await loginCookie("piket", "Demo#12345");
+    const noRegion = await app.inject({
+      method: "POST",
+      url: "/api/police-reports",
+      headers: { cookie: piket },
+      payload: { ...draft("LP/B/501/XI/2026/UJI"), regionId: null }
+    });
+    expect(noRegion.statusCode).toBe(400);
+    expect(noRegion.json().error.message).toContain("Kelurahan/desa");
+    const unknown = await app.inject({
+      method: "POST",
+      url: "/api/police-reports",
+      headers: { cookie: piket },
+      payload: { ...draft("LP/B/502/XI/2026/UJI"), regionId: "region_tidak_ada" }
+    });
+    expect(unknown.statusCode).toBe(400);
+    const ok = await app.inject({
+      method: "POST",
+      url: "/api/police-reports",
+      headers: { cookie: piket },
+      payload: draft("LP/B/503/XI/2026/UJI")
+    });
+    expect(ok.statusCode).toBe(201);
+    const row = app.sqlite
+      .prepare("SELECT region_id, crime_type FROM police_reports WHERE id = ?")
+      .get(ok.json().id) as { region_id: string; crime_type: string };
+    expect(row.region_id).toBe(regionId());
+    expect(row.crime_type).toBe("Pencurian dengan Kekerasan (Curas)");
+  });
+
+  it("lets admin manage the crime type dropdown", async () => {
+    const admin = await loginCookie("admin", "Admin#12345");
+    const piket = await loginCookie("piket", "Demo#12345");
+    const initial = await app.inject({ method: "GET", url: "/api/crime-types", headers: { cookie: piket } });
+    expect(initial.json().items.length).toBeGreaterThan(5);
+    const items = [
+      { name: "Curanmor", pasal: "Pasal 477 UU 1/2023" },
+      { name: "Penipuan Online", pasal: "" }
+    ];
+    expect(
+      (await app.inject({ method: "PUT", url: "/api/crime-types", headers: { cookie: piket }, payload: { items } }))
+        .statusCode
+    ).toBe(403);
+    const saved = await app.inject({ method: "PUT", url: "/api/crime-types", headers: { cookie: admin }, payload: { items } });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().items.map((item: { name: string }) => item.name)).toEqual(["Curanmor", "Penipuan Online"]);
+    const dup = await app.inject({
+      method: "PUT",
+      url: "/api/crime-types",
+      headers: { cookie: admin },
+      payload: { items: [...items, { name: "curanmor", pasal: "" }] }
+    });
+    expect(dup.statusCode).toBe(400);
+  });
+
+  it("prefills an LP draft from a SIGAP ticket", async () => {
+    const piket = await loginCookie("piket", "Demo#12345");
+    const ticketList = await app.inject({
+      method: "GET",
+      url: "/api/tickets?limit=1",
+      headers: { cookie: piket }
+    });
+    const ticket = ticketList.json().items[0] as { id: string; ticketNo: string };
+    const prefill = await app.inject({
+      method: "GET",
+      url: `/api/police-reports/prefill/${ticket.id}`,
+      headers: { cookie: piket }
+    });
+    expect(prefill.statusCode).toBe(200);
+    expect(prefill.json().ticketNo).toBe(ticket.ticketNo);
+    expect(prefill.json().prefill.ticketId).toBe(ticket.id);
+    expect(prefill.json().prefill.peristiwa.waktuKejadian).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+  });
+});
+
+describe("Deteksi spam laporan darurat", () => {
+  let admin: string;
+  const send = (sender: string, text: string) =>
+    app.inject({
+      method: "POST",
+      url: "/internal/wa/inbound",
+      headers: internalHeaders(),
+      payload: inbound(sender, "text", { text })
+    });
+  const sendLocation = (sender: string) =>
+    app.inject({
+      method: "POST",
+      url: "/internal/wa/inbound",
+      headers: internalHeaders(),
+      payload: inbound(sender, "location", { location: { lat: -6.26, lng: 106.982 } })
+    });
+  const reporterRow = (sender: string) =>
+    app.sqlite
+      .prepare("SELECT id, blocked_at, blocked_until, blocked_reason FROM reporters WHERE wa_jid = ?")
+      .get(sender) as
+      | { id: string; blocked_at: string | null; blocked_until: string | null; blocked_reason: string | null }
+      | undefined;
+  const lastReply = (sender: string) =>
+    (
+      app.sqlite
+        .prepare(
+          "SELECT payload_json FROM outbound_messages WHERE target_jid = ? ORDER BY created_at DESC, rowid DESC LIMIT 1"
+        )
+        .get(sender) as { payload_json: string } | undefined
+    )?.payload_json ?? "";
+  const setGuard = (enabled: boolean) =>
+    app.inject({
+      method: "PATCH",
+      url: "/api/settings",
+      headers: { cookie: admin },
+      payload: { emergency_spam_guard: enabled, emergency_spam_block_days: 7 }
+    });
+  const junkRounds = async (sender: string, rounds: number) => {
+    for (let i = 0; i < rounds; i += 1) {
+      await send(sender, "DARURAT");
+      await send(sender, "tes");
+      await send(sender, "BATAL");
+    }
+  };
+  const fullEmergency = async (sender: string, name: string) => {
+    await send(sender, "DARURAT gudang terbakar besar di belakang pasar");
+    await send(sender, name);
+    await send(sender, "LEWATI");
+    await sendLocation(sender);
+  };
+
+  beforeAll(async () => {
+    admin = await loginCookie("admin", "Admin#12345");
+  });
+  afterAll(async () => {
+    await setGuard(false);
+  });
+
+  it("never blocks while the guard is off", async () => {
+    expect((await setGuard(false)).statusCode).toBe(200);
+    const sender = "6281299900001@s.whatsapp.net";
+    await junkRounds(sender, 4);
+    expect(reporterRow(sender)?.blocked_at).toBeNull();
+  });
+
+  it("auto-blocks a number that keeps sending junk emergencies, then stays silent", async () => {
+    expect((await setGuard(true)).statusCode).toBe(200);
+    const sender = "6281299900002@s.whatsapp.net";
+    await junkRounds(sender, 4);
+    const row = reporterRow(sender)!;
+    expect(row.blocked_at).toBeTruthy();
+    expect(row.blocked_reason).toContain("Otomatis");
+    expect(new Date(row.blocked_until!).getTime()).toBeGreaterThan(Date.now() + 6 * 86_400_000);
+    expect(lastReply(sender)).toContain("110");
+    expect(
+      app.sqlite
+        .prepare("SELECT id FROM audit_logs WHERE action = 'reporter.auto_block' AND entity_id = ?")
+        .get(row.id)
+    ).toBeTruthy();
+    const before = (
+      app.sqlite.prepare("SELECT COUNT(*) AS n FROM outbound_messages WHERE target_jid = ?").get(sender) as {
+        n: number;
+      }
+    ).n;
+    const again = await send(sender, "DARURAT");
+    expect(again.json().replies).toBe(0);
+    const after = (
+      app.sqlite.prepare("SELECT COUNT(*) AS n FROM outbound_messages WHERE target_jid = ?").get(sender) as {
+        n: number;
+      }
+    ).n;
+    expect(after).toBe(before);
+  });
+
+  it("does not block a genuine first emergency", async () => {
+    await setGuard(true);
+    const sender = "6281299900003@s.whatsapp.net";
+    await fullEmergency(sender, "Warga Asli");
+    expect(reporterRow(sender)?.blocked_at).toBeNull();
+    const tickets = app.sqlite
+      .prepare("SELECT COUNT(*) AS n FROM tickets WHERE reporter_id = ?")
+      .get(reporterRow(sender)!.id) as { n: number };
+    expect(tickets.n).toBe(1);
+  });
+
+  it("blocks after the second emergency rejected as palsu, and unblock resets the score", async () => {
+    await setGuard(true);
+    const piket = await loginCookie("piket", "Demo#12345");
+    const sender = "6281299900004@s.whatsapp.net";
+    const reject = async () => {
+      const ticket = app.sqlite
+        .prepare(
+          "SELECT t.id FROM tickets t JOIN reporters r ON r.id = t.reporter_id WHERE r.wa_jid = ? AND t.status != 'ditolak' ORDER BY t.created_at DESC LIMIT 1"
+        )
+        .get(sender) as { id: string };
+      const res = await app.inject({
+        method: "POST",
+        url: `/api/tickets/${ticket.id}/transition`,
+        headers: { cookie: piket },
+        payload: { to: "ditolak", reason: "palsu" }
+      });
+      expect(res.statusCode).toBe(200);
+    };
+    await fullEmergency(sender, "Pelapor Iseng");
+    await reject();
+    expect(reporterRow(sender)?.blocked_at).toBeNull();
+    await send(sender, "SELESAI");
+    await fullEmergency(sender, "Pelapor Iseng");
+    await reject();
+    const row = reporterRow(sender)!;
+    expect(row.blocked_at).toBeTruthy();
+    expect(row.blocked_reason).toContain("palsu");
+    expect(lastReply(sender)).toContain("terdeteksi");
+
+    const unblock = await app.inject({
+      method: "POST",
+      url: `/api/reporters/${row.id}/unblock`,
+      headers: { cookie: admin }
+    });
+    expect(unblock.statusCode).toBe(200);
+    await send(sender, "DARURAT ada kebakaran rumah warga sekarang");
+    expect(reporterRow(sender)?.blocked_at).toBeNull();
+  });
+
+  it("exempts trusted reporters and lifts an expired auto-block", async () => {
+    await setGuard(true);
+    const trusted = "6281299900005@s.whatsapp.net";
+    await send(trusted, "LAPOR");
+    app.sqlite.prepare("UPDATE reporters SET valid_count = 3 WHERE wa_jid = ?").run(trusted);
+    await junkRounds(trusted, 4);
+    expect(reporterRow(trusted)?.blocked_at).toBeNull();
+
+    const expired = "6281299900006@s.whatsapp.net";
+    await send(expired, "LAPOR");
+    app.sqlite
+      .prepare(
+        "UPDATE reporters SET blocked_at = ?, blocked_reason = 'Otomatis: uji', blocked_until = ? WHERE wa_jid = ?"
+      )
+      .run(new Date(Date.now() - 8 * 86_400_000).toISOString(), new Date(Date.now() - 1000).toISOString(), expired);
+    const res = await send(expired, "BANTU");
+    expect(res.statusCode).toBe(200);
+    await send(expired, "LAPOR");
+    expect(reporterRow(expired)?.blocked_at).toBeNull();
+  });
+});
+
+describe("Konfirmasi aduan tertangani", () => {
+  const send = (sender: string, step: { type: "text" | "location"; text?: string; location?: { lat: number; lng: number } }) =>
+    app.inject({
+      method: "POST",
+      url: "/internal/wa/inbound",
+      headers: internalHeaders(),
+      payload: inbound(sender, step.type, step)
+    });
+  const outbound = (jid: string) =>
+    app.sqlite
+      .prepare("SELECT payload_json FROM outbound_messages WHERE target_jid = ? ORDER BY created_at, rowid")
+      .all(jid)
+      .map((row) => JSON.parse((row as { payload_json: string }).payload_json).text as string);
+  const urc = () =>
+    app.sqlite.prepare("SELECT id, wa_jid FROM officers WHERE username = 'urc'").get() as {
+      id: string;
+      wa_jid: string;
+    };
+  /** Aduan darurat (langsung diterima & ke grup) lalu OTW oleh anggota URC. */
+  const otwTicket = async (sender: string) => {
+    await send(sender, { type: "text", text: "DARURAT gudang terbakar besar di belakang pasar" });
+    await send(sender, { type: "text", text: "Warga Konfirmasi" });
+    await send(sender, { type: "text", text: "LEWATI" });
+    await send(sender, { type: "location", location: { lat: -6.26, lng: 106.982 } });
+    await send(sender, { type: "text", text: "SELESAI" });
+    const ticket = app.sqlite
+      .prepare("SELECT t.id, t.status FROM tickets t JOIN reporters r ON r.id = t.reporter_id WHERE r.wa_jid = ? ORDER BY t.created_at DESC LIMIT 1")
+      .get(sender) as { id: string; status: string };
+    const piket = await loginCookie("piket", "Demo#12345");
+    const res = await app.inject({
+      method: "POST",
+      url: `/api/tickets/${ticket.id}/transition`,
+      headers: { cookie: piket },
+      payload: { to: "otw", assigneeId: urc().id }
+    });
+    expect(res.statusCode).toBe(200);
+    return ticket.id;
+  };
+  const status = (id: string) =>
+    (app.sqlite.prepare("SELECT status FROM tickets WHERE id = ?").get(id) as { status: string }).status;
+
+  it("escalation button asks reporter AND responder; slang 'iy' closes the ticket", async () => {
+    const sender = "6281288800001@s.whatsapp.net";
+    const id = await otwTicket(sender);
+    const piket = await loginCookie("piket", "Demo#12345");
+    const officerBefore = outbound(urc().wa_jid).length;
+    const res = await app.inject({
+      method: "POST",
+      url: `/api/tickets/${id}/confirmation`,
+      headers: { cookie: piket }
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().reporter).toBe(true);
+    expect(res.json().responder).toBeTruthy();
+    expect(outbound(sender).at(-1)).toContain("apakah aduan ini sudah tertangani");
+    expect(outbound(sender).at(-1)).toContain("dianggap selesai");
+    expect(outbound(urc().wa_jid).length).toBe(officerBefore + 1);
+
+    await send(sender, { type: "text", text: "iy" });
+    expect(status(id)).toBe("selesai");
+    expect(outbound(sender).at(-1)).toContain("kami tutup sebagai selesai");
+  });
+
+  it("'tdk' keeps the ticket open and alerts the group", async () => {
+    const sender = "6281288800002@s.whatsapp.net";
+    const id = await otwTicket(sender);
+    const piket = await loginCookie("piket", "Demo#12345");
+    await app.inject({ method: "POST", url: `/api/tickets/${id}/confirmation`, headers: { cookie: piket } });
+    await send(sender, { type: "text", text: "tdk" });
+    expect(status(id)).toBe("otw");
+    const note = app.sqlite
+      .prepare("SELECT note FROM ticket_events WHERE ticket_id = ? AND note LIKE '%BELUM tertangani%'")
+      .get(id);
+    expect(note).toBeTruthy();
+    expect(outbound(sender).at(-1)).toContain("ditindaklanjuti");
+  });
+
+  it("sends automatically 12h after OTW to the reporter only, then closes when unanswered", async () => {
+    const sender = "6281288800003@s.whatsapp.net";
+    const id = await otwTicket(sender);
+    const officerBefore = outbound(urc().wa_jid).length;
+    app.sqlite
+      .prepare("UPDATE tickets SET otw_at = ? WHERE id = ?")
+      .run(new Date(Date.now() - 13 * 3_600_000).toISOString(), id);
+    const first = runConfirmations(app);
+    expect(first.sent).toBeGreaterThanOrEqual(1);
+    expect(outbound(sender).at(-1)).toContain("apakah aduan ini sudah tertangani");
+    // Pengingat terjadwal TIDAK dikirim ke anggota yang menanggapi.
+    expect(outbound(urc().wa_jid).length).toBe(officerBefore);
+    // Tidak dikirim dua kali.
+    runConfirmations(app);
+    expect(outbound(sender).filter((t) => t.includes("sudah tertangani?")).length).toBe(1);
+
+    app.sqlite
+      .prepare("UPDATE ticket_confirmations SET expires_at = ? WHERE ticket_id = ? AND status = 'pending'")
+      .run(new Date(Date.now() - 1000).toISOString(), id);
+    const second = runConfirmations(app);
+    expect(second.closed).toBeGreaterThanOrEqual(1);
+    expect(status(id)).toBe("selesai");
+    expect(outbound(sender).at(-1)).toContain("anggap selesai");
+  });
+
+  it("does not hijack a new report in progress", async () => {
+    const sender = "6281288800004@s.whatsapp.net";
+    const id = await otwTicket(sender);
+    const piket = await loginCookie("piket", "Demo#12345");
+    await app.inject({ method: "POST", url: `/api/tickets/${id}/confirmation`, headers: { cookie: piket } });
+    await send(sender, { type: "text", text: "LAPOR" });
+    // Jawaban menu "1" saat membuat laporan baru bukan jawaban konfirmasi.
+    await send(sender, { type: "text", text: "1" });
+    expect(status(id)).toBe("otw");
+  });
+});
+
+describe("Routing aduan ke banyak grup per jenis", () => {
+  const FIRE = "120363000000000111@g.us";
+  const CRIME = "120363000000000222@g.us";
+  let admin: string;
+  let urcGroupId: string;
+  let urcGroupJid: string;
+  let original: Array<{ id: string; categories: string }> = [];
+  const send = (sender: string, step: { type: "text" | "location"; text?: string; location?: { lat: number; lng: number } }) =>
+    app.inject({
+      method: "POST",
+      url: "/internal/wa/inbound",
+      headers: internalHeaders(),
+      payload: inbound(sender, step.type, step)
+    });
+  const emergency = async (sender: string, text: string) => {
+    await send(sender, { type: "text", text });
+    await send(sender, { type: "text", text: "Warga Routing" });
+    await send(sender, { type: "text", text: "LEWATI" });
+    await send(sender, { type: "location", location: { lat: -6.26, lng: 106.982 } });
+    return app.sqlite
+      .prepare("SELECT t.id, t.ticket_no AS ticketNo, t.category FROM tickets t JOIN reporters r ON r.id = t.reporter_id WHERE r.wa_jid = ? ORDER BY t.created_at DESC LIMIT 1")
+      .get(sender) as { id: string; ticketNo: string; category: string };
+  };
+  const groupMessages = (jid: string, ticketNo: string) =>
+    (
+      app.sqlite.prepare("SELECT payload_json FROM outbound_messages WHERE target_jid = ?").all(jid) as Array<{
+        payload_json: string;
+      }>
+    ).filter((row) => row.payload_json.includes(ticketNo)).length;
+
+  beforeAll(async () => {
+    admin = await loginCookie("admin", "Admin#12345");
+    urcGroupJid = (
+      app.sqlite.prepare("SELECT value FROM settings WHERE key = 'wa_group_urc_jid'").get() as { value: string }
+    ).value;
+    const groups = await app.inject({ method: "GET", url: "/api/wa-groups", headers: { cookie: admin } });
+    const urc = groups.json().items.find((group: { jid: string }) => group.jid === urcGroupJid);
+    urcGroupId = urc.id;
+    expect(urc.categories).toEqual(["*"]);
+    // Kondisi terkendali: grup utama hanya laka, grup lain dari test sebelumnya
+    // tidak menerima apa pun; kebakaran & pidana punya grup sendiri.
+    original = app.sqlite.prepare("SELECT id, categories FROM wa_groups").all() as typeof original;
+    app.sqlite.prepare("UPDATE wa_groups SET categories = '[]'").run();
+    await app.inject({
+      method: "PATCH",
+      url: `/api/wa-groups/${urcGroupId}`,
+      headers: { cookie: admin },
+      payload: { categories: ["laka"] }
+    });
+    for (const [name, jid, categories] of [
+      ["Grup Damkar", FIRE, ["kebakaran"]],
+      ["Grup Reskrim", CRIME, ["pidana"]]
+    ] as const) {
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/wa-groups",
+        headers: { cookie: admin },
+        payload: { name, jid, purpose: "lain", categories }
+      });
+      expect(res.statusCode).toBe(200);
+    }
+  });
+  afterAll(() => {
+    const restore = app.sqlite.prepare("UPDATE wa_groups SET categories = ? WHERE id = ?");
+    for (const row of original) restore.run(row.categories, row.id);
+    app.sqlite.prepare("UPDATE wa_groups SET active = 0 WHERE jid IN (?, ?)").run(FIRE, CRIME);
+  });
+
+  it("rejects unknown categories", async () => {
+    const res = await app.inject({
+      method: "PATCH",
+      url: `/api/wa-groups/${urcGroupId}`,
+      headers: { cookie: admin },
+      payload: { categories: ["narkoba"] }
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it("forwards a fire emergency only to the group that picked kebakaran", async () => {
+    const ticket = await emergency("6281277700001@s.whatsapp.net", "DARURAT gudang terbakar besar di belakang pasar");
+    expect(ticket.category).toBe("kebakaran");
+    expect(groupMessages(FIRE, ticket.ticketNo)).toBeGreaterThan(0);
+    expect(groupMessages(CRIME, ticket.ticketNo)).toBe(0);
+    expect(groupMessages(urcGroupJid, ticket.ticketNo)).toBe(0);
+  });
+
+  it("falls back to the main URC group when no group picked the category", async () => {
+    const ticket = await emergency("6281277700002@s.whatsapp.net", "DARURAT banjir besar rumah warga terendam");
+    expect(["bencana", "lain", "tawuran"]).toContain(ticket.category);
+    expect(groupMessages(urcGroupJid, ticket.ticketNo)).toBeGreaterThan(0);
+    expect(groupMessages(FIRE, ticket.ticketNo)).toBe(0);
+  });
+
+  it("accepts commands from any routed group and reports to all of them", async () => {
+    const ticket = await emergency("6281277700003@s.whatsapp.net", "DARURAT rumah warga terbakar api besar");
+    // Grup reskrim ikut menerima kebakaran: satu aduan masuk ke dua grup.
+    const groups = await app.inject({ method: "GET", url: "/api/wa-groups", headers: { cookie: admin } });
+    const crime = groups.json().items.find((group: { jid: string }) => group.jid === CRIME);
+    await app.inject({
+      method: "PATCH",
+      url: `/api/wa-groups/${crime.id}`,
+      headers: { cookie: admin },
+      payload: { categories: ["pidana", "kebakaran"] }
+    });
+    const urcOfficer = app.sqlite.prepare("SELECT wa_jid FROM officers WHERE username = 'urc'").get() as {
+      wa_jid: string;
+    };
+    const res = await app.inject({
+      method: "POST",
+      url: "/internal/wa/group-command",
+      headers: internalHeaders(),
+      payload: {
+        waMessageId: randomUUID(),
+        groupJid: FIRE,
+        senderJid: urcOfficer.wa_jid,
+        text: `/tanggap ${ticket.ticketNo} siap meluncur`,
+        timestamp: new Date().toISOString()
+      }
+    });
+    expect(res.statusCode).toBe(200);
+    const status = app.sqlite.prepare("SELECT status FROM tickets WHERE id = ?").get(ticket.id) as { status: string };
+    expect(status.status).toBe("otw");
+    const crimeStatus = (
+      app.sqlite.prepare("SELECT payload_json FROM outbound_messages WHERE target_jid = ?").all(CRIME) as Array<{
+        payload_json: string;
+      }>
+    ).some((row) => row.payload_json.includes(ticket.ticketNo) && row.payload_json.includes("jalan ke TKP"));
+    expect(crimeStatus).toBe(true);
+  });
+});
+
+describe("Izin lihat nomor pelapor & edit grup", () => {
+  it("only roles chosen in settings can reveal reporter phone numbers", async () => {
+    const admin = await loginCookie("admin", "Admin#12345");
+    const piket = await loginCookie("piket", "Demo#12345");
+    const pawas = await loginCookie("pawas", "Demo#12345");
+    const ticket = app.sqlite
+      .prepare("SELECT t.id, t.reporter_id FROM tickets t JOIN reporters r ON r.id = t.reporter_id WHERE r.phone_verified = 1 AND t.is_demo = 0 LIMIT 1")
+      .get() as { id: string; reporter_id: string };
+    const revealTicket = (cookie: string) =>
+      app.inject({ method: "POST", url: `/api/tickets/${ticket.id}/reveal-phone`, headers: { cookie } });
+    const revealData = (cookie: string) =>
+      app.inject({ method: "POST", url: `/api/reporters/${ticket.reporter_id}/reveal-phone`, headers: { cookie } });
+
+    // Default: piket & pawas boleh.
+    expect((await revealTicket(piket)).statusCode).toBe(200);
+    expect((await revealData(pawas)).statusCode).toBe(200);
+    const me = await app.inject({ method: "GET", url: "/api/me", headers: { cookie: piket } });
+    expect(me.json().canViewPhone).toBe(true);
+
+    const saved = await app.inject({
+      method: "PATCH",
+      url: "/api/settings",
+      headers: { cookie: admin },
+      payload: { phone_view_roles: ["kapolsek"] }
+    });
+    expect(saved.statusCode).toBe(200);
+    // Admin selalu ikut walau tidak dicentang.
+    expect(saved.json().settings.phoneViewRoles).toEqual(["admin", "kapolsek"]);
+
+    expect((await revealTicket(piket)).statusCode).toBe(403);
+    expect((await revealData(pawas)).statusCode).toBe(403);
+    expect((await revealData(admin)).statusCode).toBe(200);
+    const meAfter = await app.inject({ method: "GET", url: "/api/me", headers: { cookie: piket } });
+    expect(meAfter.json().canViewPhone).toBe(false);
+
+    await app.inject({
+      method: "PATCH",
+      url: "/api/settings",
+      headers: { cookie: admin },
+      payload: { phone_view_roles: ["admin", "kapolsek", "pawas", "piket", "urc"] }
+    });
+  });
+
+  it("edits a group's name, ID, purpose and categories, rejecting a duplicate ID", async () => {
+    const admin = await loginCookie("admin", "Admin#12345");
+    const create = (jid: string) =>
+      app.inject({
+        method: "POST",
+        url: "/api/wa-groups",
+        headers: { cookie: admin },
+        payload: { name: "Grup Edit", jid, purpose: "lain", categories: [] }
+      });
+    const first = await create("120363000000000777");
+    await create("120363000000000888");
+    const id = first.json().id as string;
+    const updated = await app.inject({
+      method: "PATCH",
+      url: `/api/wa-groups/${id}`,
+      headers: { cookie: admin },
+      payload: { name: "Grup Lantas", jid: "120363000000000999", purpose: "urc", categories: ["laka"] }
+    });
+    expect(updated.statusCode).toBe(200);
+    const row = app.sqlite.prepare("SELECT name, jid, purpose, categories, active FROM wa_groups WHERE id = ?").get(id) as {
+      name: string;
+      jid: string;
+      purpose: string;
+      categories: string;
+    };
+    expect(row).toMatchObject({ name: "Grup Lantas", jid: "120363000000000999@g.us", purpose: "urc" });
+    expect(JSON.parse(row.categories)).toEqual(["laka"]);
+    const duplicate = await app.inject({
+      method: "PATCH",
+      url: `/api/wa-groups/${id}`,
+      headers: { cookie: admin },
+      payload: { jid: "120363000000000888" }
+    });
+    expect(duplicate.statusCode).toBe(400);
+    app.sqlite.prepare("UPDATE wa_groups SET active = 0 WHERE jid IN (?, ?)").run("120363000000000999@g.us", "120363000000000888@g.us");
+  });
+});
+
+describe("Statistik peta aduan & LP", () => {
+  type MapStats = {
+    total: number;
+    selesai: number;
+    proses: number;
+    baru: number;
+    types: Array<{ key: string; count: number }>;
+    regions: Array<{ regionId: string; total: number; selesai: number; proses: number; baru: number }>;
+  };
+
+  it("counts aduan per region with selesai/proses/baru, matching the date range", async () => {
+    const piket = await loginCookie("piket", "Demo#12345");
+    const response = await app.inject({ method: "GET", url: "/api/map-stats?mode=aduan", headers: { cookie: piket } });
+    expect(response.statusCode).toBe(200);
+    const stats = response.json() as MapStats;
+    const expected = app.sqlite.prepare("SELECT COUNT(*) AS n FROM tickets").get() as { n: number };
+    expect(stats.total).toBe(expected.n);
+    const selesai = app.sqlite.prepare("SELECT COUNT(*) AS n FROM tickets WHERE status = 'selesai'").get() as { n: number };
+    expect(stats.selesai).toBe(selesai.n);
+    expect(stats.types.reduce((sum, type) => sum + type.count, 0)).toBe(stats.total);
+    for (const region of stats.regions) {
+      expect(region.selesai + region.proses + region.baru).toBeLessThanOrEqual(region.total);
+    }
+
+    const future = await app.inject({
+      method: "GET",
+      url: "/api/map-stats?mode=aduan&from=2099-01-01T00:00:00.000Z",
+      headers: { cookie: piket }
+    });
+    expect((future.json() as MapStats).total).toBe(0);
+  });
+
+  it("limits bhabin to their own region and hides the LP map from them", async () => {
+    const bhabin = await loginCookie("bhabin_pekyon", "Demo#12345");
+    const aduan = await app.inject({ method: "GET", url: "/api/map-stats?mode=aduan", headers: { cookie: bhabin } });
+    expect(aduan.statusCode).toBe(200);
+    for (const region of (aduan.json() as MapStats).regions) expect(region.regionId).toBe("region_pekyon");
+    const lp = await app.inject({ method: "GET", url: "/api/map-stats?mode=lp", headers: { cookie: bhabin } });
+    expect(lp.statusCode).toBe(403);
+  });
+
+  it("counts LP per kelurahan by jenis kejahatan", async () => {
+    const admin = await loginCookie("admin", "Admin#12345");
+    const regionId = "region_margajaya";
+    const before = (
+      await app.inject({ method: "GET", url: "/api/map-stats?mode=lp", headers: { cookie: admin } })
+    ).json() as MapStats;
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/police-reports",
+      headers: { cookie: admin },
+      payload: {
+        model: "B",
+        reportNo: "LP/B/999/XI/2026/PETA",
+        regionId,
+        jenisKejahatan: "Uji Peta",
+        pelapor: { nama: "Warga Uji Peta" },
+        peristiwa: { apaYangTerjadi: "UJI PETA" },
+        penandatangan: { kota: "Tangerang", tanggal: "2026-11-20", penerimaNama: "Petugas Uji" }
+      }
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const after = (
+      await app.inject({ method: "GET", url: "/api/map-stats?mode=lp", headers: { cookie: admin } })
+    ).json() as MapStats;
+    expect(after.total).toBe(before.total + 1);
+    expect(after.types.find((type) => type.key === "uji peta")?.count).toBe(1);
+    expect(after.regions.find((region) => region.regionId === regionId)?.total).toBeGreaterThanOrEqual(1);
+  });
+});

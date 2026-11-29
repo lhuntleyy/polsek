@@ -22,8 +22,10 @@ import { createDb } from "../db/client.js";
 import { runMigrations } from "../db/migrate.js";
 import {
   decryptPhone,
+  decryptReportData,
   decryptTotpSecret,
   encryptPhone,
+  encryptReportData,
   encryptTotpSecret,
   hashPhone
 } from "../lib/crypto.js";
@@ -69,6 +71,11 @@ const updateReporter = sqlite.prepare(
   "UPDATE reporters SET phone_enc = ?, phone_hash = ? WHERE id = ?"
 );
 const updateOfficer = sqlite.prepare("UPDATE officers SET totp_secret = ? WHERE id = ?");
+const policeReports = sqlite
+  .prepare("SELECT id, data_enc FROM police_reports")
+  .all() as Array<{ id: string; data_enc: string }>;
+const updatePoliceReport = sqlite.prepare("UPDATE police_reports SET data_enc = ? WHERE id = ?");
+let policeReportCount = 0;
 
 let reporterCount = 0;
 let officerCount = 0;
@@ -99,6 +106,15 @@ sqlite.transaction(() => {
       failures.push(`officer ${row.id}: ${(error as Error).message}`);
     }
   }
+  for (const row of policeReports) {
+    try {
+      const data = decryptReportData(row.data_enc, config.SIGAP_PHONE_KEY);
+      updatePoliceReport.run(encryptReportData(data, fresh.SIGAP_PHONE_KEY), row.id);
+      policeReportCount += 1;
+    } catch (error) {
+      failures.push(`laporan polisi ${row.id}: ${(error as Error).message}`);
+    }
+  }
   if (failures.length > 0) {
     throw new Error(`Rotasi dibatalkan, ${failures.length} data gagal didekripsi:\n${failures.join("\n")}`);
   }
@@ -108,7 +124,9 @@ sqlite.transaction(() => {
 })();
 
 handle.close();
-console.log(`Re-enkripsi selesai: ${reporterCount} pelapor, ${officerCount} TOTP petugas. Semua sesi dicabut.`);
+console.log(
+  `Re-enkripsi selesai: ${reporterCount} pelapor, ${officerCount} TOTP petugas, ${policeReportCount} Laporan Polisi. Semua sesi dicabut.`
+);
 
 if (envPath) {
   if (!existsSync(envPath)) throw new Error(`File env tidak ditemukan: ${envPath}`);

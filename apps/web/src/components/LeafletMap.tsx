@@ -16,13 +16,21 @@ interface LeafletMapProps {
   className?: string;
   showTiles?: boolean;
   showRegionLabels?: boolean;
+  /** Info tambahan per wilayah: teks kecil di label & intensitas warna (0..1). */
+  regionInfo?: (region: Region) => { subtitle?: string; intensity?: number } | null;
+  /** HTML mini window saat wilayah diklik (sudah di-escape oleh pemanggil). */
+  regionPopup?: (region: Region) => string;
+  /** Ubah nilai ini agar label/warna wilayah digambar ulang tanpa zoom ulang. */
+  regionKey?: string;
+  /** Buka mini window wilayah ini (mis. saat dipilih dari daftar samping). */
+  focusRegion?: { id: string; nonce: number } | null;
 }
 
 function isActive(ticket: Ticket): boolean {
   return !["selesai", "ditolak", "dibatalkan"].includes(ticket.status);
 }
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => {
     const map: Record<string, string> = {
       "&": "&amp;",
@@ -60,7 +68,11 @@ export function LeafletMap({
   onSelect,
   className = "",
   showTiles = true,
-  showRegionLabels = true
+  showRegionLabels = true,
+  regionInfo,
+  regionPopup,
+  regionKey = "",
+  focusRegion = null
 }: LeafletMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<LeafletMapInstance | null>(null);
@@ -68,7 +80,13 @@ export function LeafletMap({
   const markerLayerRef = useRef<LayerGroup | null>(null);
   const onSelectRef = useRef(onSelect);
   const didFitTickets = useRef(false);
+  const fittedRegions = useRef<Region[] | null>(null);
+  const regionLayers = useRef(new Map<string, L.GeoJSON>());
+  const regionInfoRef = useRef(regionInfo);
+  const regionPopupRef = useRef(regionPopup);
   onSelectRef.current = onSelect;
+  regionInfoRef.current = regionInfo;
+  regionPopupRef.current = regionPopup;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -123,6 +141,7 @@ export function LeafletMap({
       regionLayerRef.current = null;
       markerLayerRef.current = null;
       didFitTickets.current = false;
+      fittedRegions.current = null;
     };
   }, [showTiles]);
 
@@ -133,25 +152,39 @@ export function LeafletMap({
     const group = L.featureGroup().addTo(map);
     regionLayerRef.current = group;
 
+    const hasPopup = Boolean(regionPopupRef.current);
+    regionLayers.current.clear();
     for (const [index, region] of regions.entries()) {
       try {
         const color = regionColor(index);
+        const info = regionInfoRef.current?.(region) ?? null;
+        const intensity = info?.intensity;
         const layer = L.geoJSON(region.geojson as GeoJsonObject, {
           style: {
             color,
             weight: 2.2,
             opacity: 0.95,
             fillColor: color,
-            fillOpacity: 0.16,
+            fillOpacity: intensity === undefined ? 0.16 : 0.06 + Math.min(1, Math.max(0, intensity)) * 0.44,
             lineJoin: "round"
           }
         });
-        layer.bindTooltip(escapeHtml(region.name), {
-          sticky: true,
-          direction: "top",
-          className: "leaflet-region-tooltip"
-        });
+        if (hasPopup) {
+          layer.bindPopup(() => regionPopupRef.current?.(region) ?? "", {
+            className: "leaflet-region-popup",
+            maxWidth: 340,
+            minWidth: 260,
+            autoPanPadding: [24, 24]
+          });
+        } else {
+          layer.bindTooltip(escapeHtml(region.name), {
+            sticky: true,
+            direction: "top",
+            className: "leaflet-region-tooltip"
+          });
+        }
         layer.addTo(group);
+        regionLayers.current.set(region.id, layer);
 
         if (showRegionLabels) {
           const bounds = layer.getBounds();
@@ -165,7 +198,7 @@ export function LeafletMap({
             })
               .setLatLng(bounds.getCenter())
               .setContent(
-                `<b>${escapeHtml(region.name)}</b><small>batas wilayah hukum</small>`
+                `<b>${escapeHtml(region.name)}</b><small>${escapeHtml(info?.subtitle ?? "batas wilayah hukum")}</small>`
               );
             group.addLayer(label);
           }
@@ -175,12 +208,28 @@ export function LeafletMap({
       }
     }
 
-    const bounds = group.getBounds();
-    if (bounds.isValid()) {
-      map.fitBounds(bounds.pad(0.08), { animate: false });
-      didFitTickets.current = true;
+    // Zoom ke wilayah hanya saat daftar wilayah berubah, bukan saat statistik berganti.
+    if (fittedRegions.current !== regions) {
+      const bounds = group.getBounds();
+      if (bounds.isValid()) {
+        map.fitBounds(bounds.pad(0.08), { animate: false });
+        didFitTickets.current = true;
+        fittedRegions.current = regions;
+      }
     }
-  }, [regions, showRegionLabels]);
+    group.bringToBack();
+  }, [regions, showRegionLabels, regionKey]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !focusRegion) return;
+    const layer = regionLayers.current.get(focusRegion.id);
+    if (!layer) return;
+    const bounds = layer.getBounds();
+    if (!bounds.isValid()) return;
+    map.flyToBounds(bounds.pad(0.6), { duration: 0.4, maxZoom: 15 });
+    if (regionPopupRef.current) layer.openPopup(bounds.getCenter());
+  }, [focusRegion]);
 
   useEffect(() => {
     const map = mapRef.current;

@@ -77,6 +77,7 @@ export function registerSettingsRoutes(app: FastifyInstance): void {
               jid: patch.wa_group_urc_jid,
               purpose: "urc",
               active: true,
+              categories: JSON.stringify(["*"]),
               createdAt: new Date().toISOString()
             })
             .run();

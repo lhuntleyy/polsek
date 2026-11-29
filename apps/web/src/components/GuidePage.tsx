@@ -88,7 +88,6 @@ export function GuidePage() {
             <code>/otw 014</code><span>Berangkat ke TKP</span>
             <code>/tiba 014</code><span>Tiba di TKP</span>
             <code>/selesai 014 catatan</code><span>Selesai + catatan</span>
-            <code>/tunda 014 alasan</code><span>Tunda</span>
             <code>/status 014</code><span>Cek status</span>
             <code>/id</code><span>Tampilkan ID grup ini</span>
           </div>

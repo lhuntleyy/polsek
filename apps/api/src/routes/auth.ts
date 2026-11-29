@@ -20,7 +20,7 @@ import {
   randomToken
 } from "../lib/crypto.js";
 import { AppError, badRequest, unauthorized } from "../lib/errors.js";
-import { readSettings } from "../lib/settings.js";
+import { readSettings, canViewReporterPhone } from "../lib/settings.js";
 
 /** Gagal berturut-turut sebelum akun dikunci sementara. */
 export const MAX_FAILED_LOGINS = 10;
@@ -222,6 +222,7 @@ export function registerAuthRoutes(app: FastifyInstance): void {
         user: publicUser(officer),
         unit: { name: unit.unitName, code: unit.unitCode, timezone: unit.unitTimezone },
         hiddenMenus: unit.menuHidden[officer.role as Role] ?? [],
+        canViewPhone: canViewReporterPhone(unit, officer.role),
         expiresAt
       };
     }
@@ -259,7 +260,8 @@ export function registerAuthRoutes(app: FastifyInstance): void {
     const unitSettings = readSettings(app.db, app.config);
     return {
       user: { ...user, mustChangePassword: Boolean(row?.mustChangePassword) },
-      hiddenMenus: unitSettings.menuHidden[user.role as Role] ?? []
+      hiddenMenus: unitSettings.menuHidden[user.role as Role] ?? [],
+      canViewPhone: canViewReporterPhone(unitSettings, user.role)
     };
   });
 

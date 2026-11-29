@@ -117,6 +117,7 @@ export interface PublicConfig {
 
 export interface Officer {
   id: string;
+  username?: string;
   name: string;
   rank: string | null;
   role: Role;
@@ -141,6 +142,12 @@ export interface UnitSettings {
   escalationKapolsekSeconds: number;
   alarmSoundRequired: boolean;
   piiMasking: boolean;
+  /** Deteksi spam laporan darurat + blokir otomatis. */
+  emergencySpamGuard: boolean;
+  /** Lama blokir otomatis (hari); 0 = sampai dibuka admin. */
+  emergencySpamBlockDays: number;
+  /** Role yang boleh melihat nomor telepon pelapor (admin selalu boleh). */
+  phoneViewRoles: Role[];
   /** Menu yang disembunyikan admin per role. */
   menuHidden: Partial<Record<Role, MenuId[]>>;
 }
@@ -149,6 +156,7 @@ export interface UnitSettings {
 export type MenuId =
   | "live"
   | "reports"
+  | "lp"
   | "map"
   | "analytics"
   | "data"
@@ -374,6 +382,8 @@ export interface WaGroup {
   jid: string;
   purpose: string;
   active: boolean;
+  /** Jenis aduan yang diteruskan ke grup ini; ["*"] = semua jenis. */
+  categories: string[];
   createdAt: string;
 }
 
@@ -386,6 +396,8 @@ export interface ReporterRecord {
   falseCount: number;
   blockedAt: string | null;
   blockedReason: string | null;
+  /** Blokir otomatis berakhir di waktu ini; null = permanen. */
+  blockedUntil?: string | null;
   createdAt: string;
 }
 
@@ -399,4 +411,32 @@ export interface DigestResult {
   queued: number;
   date: string;
   skipped?: "outside_window" | "already_sent" | "no_recipient";
+}
+
+export type MapMode = "aduan" | "lp";
+
+export interface MapTypeCount {
+  key: string;
+  label: string;
+  count: number;
+  selesai: number;
+  proses: number;
+  baru: number;
+}
+
+export interface MapStatsBucket {
+  total: number;
+  selesai: number;
+  proses: number;
+  baru: number;
+  ditolak: number;
+  types: MapTypeCount[];
+}
+
+export interface MapStats extends MapStatsBucket {
+  mode: MapMode;
+  from: string | null;
+  to: string | null;
+  unmapped: number;
+  regions: Array<MapStatsBucket & { regionId: string }>;
 }

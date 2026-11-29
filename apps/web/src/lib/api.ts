@@ -1,10 +1,21 @@
 import type {
+  CrimeType,
+  Letterhead,
+  LpModel,
+  PoliceReportData,
+  PoliceReportSummary,
+  ReportData,
+  ReportKind
+} from "./lp";
+import type {
   AnalyticsSummary,
   AuditEntry,
   DigestResult,
   DuplicateTicket,
   HandoverPayload,
   HandoverSummary,
+  MapMode,
+  MapStats,
   ManualTicketPayload,
   MenuId,
   Priority,
@@ -97,7 +108,13 @@ export const api = {
   publicConfig: () => request<PublicConfig>("/api/public/config"),
 
   login: (username: string, password: string, totp?: string) =>
-    request<{ user: User; unit: PublicConfig["unit"]; hiddenMenus?: MenuId[]; expiresAt: string }>(
+    request<{
+      user: User;
+      unit: PublicConfig["unit"];
+      hiddenMenus?: MenuId[];
+      canViewPhone?: boolean;
+      expiresAt: string;
+    }>(
       "/api/auth/login",
       {
         method: "POST",
@@ -105,7 +122,7 @@ export const api = {
       }
     ),
 
-  me: () => request<{ user: User; hiddenMenus?: MenuId[] }>("/api/me"),
+  me: () => request<{ user: User; hiddenMenus?: MenuId[]; canViewPhone?: boolean }>("/api/me"),
 
   changePassword: (currentPassword: string, newPassword: string) =>
     request<{ ok: boolean }>("/api/auth/password", {
@@ -144,6 +161,13 @@ export const api = {
 
   ticket: (id: string) => request<TicketDetail>(`/api/tickets/${encodeURIComponent(id)}`),
 
+  /** Tombol eskalasi: tanya pelapor & petugas penanggap apakah aduan sudah tertangani. */
+  requestConfirmation: (id: string) =>
+    request<{ reporter: boolean; responder: string | null }>(
+      `/api/tickets/${encodeURIComponent(id)}/confirmation`,
+      { method: "POST", body: JSON.stringify({}) }
+    ),
+
   transition: (
     id: string,
     to: TicketStatus,
@@ -170,6 +194,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload)
     }),
+
+  /** Nomor lengkap pelapor dari Data → Pelapor (role diatur di Sistem, tercatat audit). */
+  revealReporterPhone: (id: string) =>
+    request<{ phone: string }>(`/api/reporters/${encodeURIComponent(id)}/reveal-phone`, { method: "POST" }),
 
   revealPhone: (id: string) =>
     request<{ phone: string }>(`/api/tickets/${encodeURIComponent(id)}/reveal-phone`, {
@@ -226,13 +254,22 @@ export const api = {
 
   groups: () => request<{ items: WaGroup[] }>("/api/wa-groups"),
 
-  createGroup: (payload: { name: string; jid: string; purpose: string; active: boolean }) =>
+  createGroup: (payload: {
+    name: string;
+    jid: string;
+    purpose: string;
+    active: boolean;
+    categories?: string[];
+  }) =>
     request<{ id: string }>("/api/wa-groups", {
       method: "POST",
       body: JSON.stringify(payload)
     }),
 
-  updateGroup: (id: string, patch: { name?: string; active?: boolean }) =>
+  updateGroup: (
+    id: string,
+    patch: { name?: string; jid?: string; purpose?: string; active?: boolean; categories?: string[] }
+  ) =>
     request<{ ok: boolean }>(`/api/wa-groups/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(patch)
@@ -253,6 +290,62 @@ export const api = {
     request<{ ok: boolean }>(`/api/reporters/${encodeURIComponent(id)}/unblock`, {
       method: "POST"
     }),
+
+  letterhead: () => request<{ letterhead: Letterhead }>("/api/letterhead"),
+
+  crimeTypes: () => request<{ items: CrimeType[] }>("/api/crime-types"),
+
+  saveCrimeTypes: (items: CrimeType[]) =>
+    request<{ items: CrimeType[] }>("/api/crime-types", {
+      method: "PUT",
+      body: JSON.stringify({ items })
+    }),
+
+  saveLetterhead: (letterhead: Letterhead) =>
+    request<{ letterhead: Letterhead }>("/api/letterhead", {
+      method: "PUT",
+      body: JSON.stringify(letterhead)
+    }),
+
+  policeReports: (q = "") =>
+    request<{ items: PoliceReportSummary[] }>(
+      `/api/police-reports${queryString({ q: q.trim() || undefined, limit: 200 })}`
+    ),
+
+  policeReport: (id: string) =>
+    request<{ report: PoliceReportSummary & { data: ReportData } }>(
+      `/api/police-reports/${encodeURIComponent(id)}`
+    ),
+
+  nextPoliceReportNo: (model: LpModel, kind: ReportKind = "lp") =>
+    request<{ reportNo: string }>(`/api/police-reports/next-number?model=${model}&kind=${kind}`),
+
+  policeReportPrefill: (ticketId: string) =>
+    request<{
+      ticketNo: string;
+      prefill: {
+        ticketId: string;
+        regionId: string | null;
+        pelapor: { nama: string; hp: string };
+        peristiwa: Partial<PoliceReportData["peristiwa"]>;
+        uraian: string;
+      };
+    }>(`/api/police-reports/prefill/${encodeURIComponent(ticketId)}`),
+
+  savePoliceReport: (data: ReportData, id?: string) =>
+    request<{ id: string }>(id ? `/api/police-reports/${encodeURIComponent(id)}` : "/api/police-reports", {
+      method: id ? "PUT" : "POST",
+      body: JSON.stringify(data)
+    }),
+
+  deletePoliceReport: (id: string) =>
+    request<{ ok: boolean }>(`/api/police-reports/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  deleteReporter: (id: string) =>
+    request<{ ok: boolean; tickets: number; media: number }>(
+      `/api/reporters/${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    ),
 
   createOfficer: (payload: {
     username: string;
@@ -280,6 +373,9 @@ export const api = {
     }),
 
   analytics: () => request<AnalyticsSummary>("/api/analytics/summary"),
+
+  mapStats: (mode: MapMode, range: { from?: string; to?: string } = {}) =>
+    request<MapStats>(`/api/map-stats${queryString({ mode, from: range.from, to: range.to })}`),
 
   settings: () => request<{ settings: UnitSettings }>("/api/settings"),
 

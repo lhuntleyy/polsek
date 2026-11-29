@@ -12,7 +12,6 @@ interface HandoverPageProps {
 
 const CHECK_ITEMS = [
   { key: "p1Acknowledged", label: "Semua P1 aktif sudah di-ack", count: "p1" },
-  { key: "delayedReasons", label: "Tiket ditunda punya alasan", count: "delayed" },
   { key: "namesComplete", label: "Nama pelapor sudah lengkap", count: "noName" },
   { key: "mediaChecked", label: "Media bermasalah sudah dicek", count: "failedMedia" },
   { key: "queueReviewed", label: "Saya sudah membaca seluruh antrean", count: null }
@@ -111,7 +110,7 @@ export function HandoverPage({ user, onToast, onOpenTicket }: HandoverPageProps)
         <div>
           <div className="eyebrow">SERAH TERIMA</div>
           <h2>Pergantian Shift</h2>
-          <p>Pastikan semua tiket aktif, P1, tunda, dan media sudah diperiksa sebelum menandatangani.</p>
+          <p>Pastikan semua tiket aktif, P1, dan media sudah diperiksa sebelum menandatangani.</p>
         </div>
         <div className="page-actions">
           <button className="btn btn-ghost" type="button" onClick={() => void load()} disabled={loading}>
@@ -202,10 +201,6 @@ export function HandoverPage({ user, onToast, onOpenTicket }: HandoverPageProps)
             <div>
               <b>{summary?.counts.unassigned ?? "—"}</b>
               <span>Tanpa petugas</span>
-            </div>
-            <div>
-              <b>{summary?.counts.delayed ?? "—"}</b>
-              <span>Ditunda</span>
             </div>
           </div>
         </div>

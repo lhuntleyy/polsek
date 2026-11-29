@@ -260,7 +260,7 @@ function writeBuffer(config: AppConfig, relative: string, buffer: Buffer): void 
   renameSync(temp, absolute);
 }
 
-function removeFile(config: AppConfig, relative: string | null): void {
+export function removeFile(config: AppConfig, relative: string | null): void {
   if (!relative) return;
   try {
     rmSync(safeJoin(config, relative), { force: true });

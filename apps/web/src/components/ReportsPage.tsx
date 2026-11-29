@@ -1,15 +1,24 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { createPortal } from "react-dom";
 import { FileText, Loader2, RefreshCw, Search, X } from "lucide-react";
 import { api, type TicketFilters } from "../lib/api";
-import type { Region, Ticket, TicketStatus } from "../lib/types";
+import type { Region, Ticket, TicketDetail as TicketDetailData, TicketStatus } from "../lib/types";
+import { TicketDetail } from "./TicketDetail";
+
+type DetailProps = ComponentProps<typeof TicketDetail>;
 import { CATEGORY_META, STATUS_META, formatWib, formatWibDate, shortTicket, timeAgo } from "../lib/format";
 
 interface ReportsPageProps {
   regions: Region[];
   /** Berubah setiap ada tiket baru/terupdate (SSE) agar daftar ikut segar. */
   refreshKey: string;
+  /** Buka detail aduan di halaman ini (panel samping), tidak pindah ke Live. */
   onOpenTicket: (id: string) => void;
   onToast: (toast: { title: string; message: string; type: "success" | "danger" | "info" }) => void;
+  detail: TicketDetailData | null;
+  selectedId: string | null;
+  detailProps: Omit<DetailProps, "detail" | "onClose" | "onOpenTicket">;
+  onCloseDetail: () => void;
 }
 
 interface Filters {
@@ -45,7 +54,16 @@ function toQuery(filters: Filters, cursor?: string): TicketFilters {
   };
 }
 
-export function ReportsPage({ regions, refreshKey, onOpenTicket, onToast }: ReportsPageProps) {
+export function ReportsPage({
+  regions,
+  refreshKey,
+  onOpenTicket,
+  onToast,
+  detail,
+  selectedId,
+  detailProps,
+  onCloseDetail
+}: ReportsPageProps) {
   const [filters, setFilters] = useState<Filters>(EMPTY);
   const [debouncedQ, setDebouncedQ] = useState("");
   const [items, setItems] = useState<Ticket[]>([]);
@@ -72,7 +90,7 @@ export function ReportsPage({ regions, refreshKey, onOpenTicket, onToast }: Repo
     } catch (cause) {
       if (id !== requestId.current) return;
       onToast({
-        title: "Gagal memuat laporan",
+        title: "Gagal memuat aduan",
         message: cause instanceof Error ? cause.message : "Coba lagi.",
         type: "danger"
       });
@@ -92,7 +110,7 @@ export function ReportsPage({ regions, refreshKey, onOpenTicket, onToast }: Repo
       setNextCursor(result.nextCursor);
     } catch (cause) {
       onToast({
-        title: "Gagal memuat laporan",
+        title: "Gagal memuat aduan",
         message: cause instanceof Error ? cause.message : "Coba lagi.",
         type: "danger"
       });
@@ -120,11 +138,11 @@ export function ReportsPage({ regions, refreshKey, onOpenTicket, onToast }: Repo
     <section className="view is-active" data-view-panel="reports" style={{ overflowY: "auto" }}>
       <div className="page-head">
         <div>
-          <div className="eyebrow">ARSIP LAPORAN</div>
+          <div className="eyebrow">ARSIP ADUAN</div>
           <h2>
-            Laporan Masuk <span className="muted">· semua tiket</span>
+            Aduan Masuk <span className="muted">· semua tiket</span>
           </h2>
-          <p>Cari dan saring laporan berdasarkan jenis kasus, wilayah, status, dan tanggal.</p>
+          <p>Cari dan saring aduan berdasarkan jenis kasus, wilayah, status, dan tanggal.</p>
         </div>
         <div className="page-actions">
           <button className="btn btn-ghost" type="button" onClick={() => void load()} disabled={loading}>
@@ -174,7 +192,9 @@ export function ReportsPage({ regions, refreshKey, onOpenTicket, onToast }: Repo
               onChange={(event) => set("status", event.target.value as Filters["status"])}
             >
               <option value="">Semua status</option>
-              {(Object.keys(STATUS_META) as TicketStatus[]).map((status) => (
+              {(Object.keys(STATUS_META) as TicketStatus[])
+                .filter((status) => status !== "ditunda")
+                .map((status) => (
                 <option key={status} value={status}>
                   {STATUS_META[status].label}
                 </option>
@@ -207,18 +227,18 @@ export function ReportsPage({ regions, refreshKey, onOpenTicket, onToast }: Repo
           <div className="data-toolbar-meta">
             <span className="mono">
               {items.length}
-              {nextCursor ? "+" : ""} laporan
+              {nextCursor ? "+" : ""} aduan
             </span>
           </div>
         </div>
 
         <div className="table-wrap">
           {loading && items.length === 0 ? (
-            <div className="data-empty">Memuat laporan...</div>
+            <div className="data-empty">Memuat aduan...</div>
           ) : items.length === 0 ? (
             <div className="data-empty">
               <FileText size={18} />
-              <div>{hasFilter ? "Tidak ada laporan yang cocok dengan filter." : "Belum ada laporan."}</div>
+              <div>{hasFilter ? "Tidak ada aduan yang cocok dengan filter." : "Belum ada aduan."}</div>
             </div>
           ) : (
             <table className="data-table reports-table">
@@ -292,6 +312,32 @@ export function ReportsPage({ regions, refreshKey, onOpenTicket, onToast }: Repo
           </div>
         ) : null}
       </div>
+
+      {selectedId
+        ? createPortal(
+            <div className="aduan-drawer-backdrop" onClick={onCloseDetail}>
+              <div
+                className="aduan-drawer"
+                role="dialog"
+                aria-label="Detail aduan"
+                onClick={(event) => event.stopPropagation()}
+              >
+                {detail && detail.ticket.id === selectedId ? (
+                  <TicketDetail
+                    {...detailProps}
+                    wide
+                    detail={detail}
+                    onClose={onCloseDetail}
+                    onOpenTicket={onOpenTicket}
+                  />
+                ) : (
+                  <div className="panel data-empty">Memuat detail aduan...</div>
+                )}
+              </div>
+            </div>,
+            document.body
+          )
+        : null}
     </section>
   );
 }

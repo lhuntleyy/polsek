@@ -25,9 +25,12 @@ import { registerMediaRoutes } from "./routes/media.js";
 import { registerHandoverRoutes } from "./routes/handover.js";
 import { registerExportRoutes } from "./routes/export.js";
 import { registerReporterRoutes } from "./routes/reporters.js";
+import { registerPoliceReportRoutes } from "./routes/police-reports.js";
 import { registerPushRoutes } from "./routes/push.js";
+import { registerMapStatsRoutes } from "./routes/map-stats.js";
 import { sweepMaintenance, sweepStagedMedia } from "./lib/media.js";
 import { runEscalations } from "./lib/escalation.js";
+import { runConfirmations } from "./lib/confirmation.js";
 import { runDailyDigest } from "./lib/digest.js";
 
 export interface BuildOptions {
@@ -260,7 +263,9 @@ export async function buildApp(
   registerHandoverRoutes(app);
   registerExportRoutes(app);
   registerReporterRoutes(app);
+  registerPoliceReportRoutes(app);
   registerPushRoutes(app);
+  registerMapStatsRoutes(app);
 
   try {
     sweepStagedMedia(app.db, config);
@@ -291,6 +296,14 @@ export async function buildApp(
       }
     } catch (error) {
       app.log.warn({ err: error }, "Gagal menjalankan eskalasi P1");
+    }
+    try {
+      const confirm = runConfirmations(app);
+      if (confirm.sent > 0 || confirm.closed > 0) {
+        app.log.info(confirm, "Konfirmasi aduan diproses");
+      }
+    } catch (error) {
+      app.log.warn({ err: error }, "Gagal memproses konfirmasi aduan");
     }
   }, 60_000);
   escalationSweep.unref();

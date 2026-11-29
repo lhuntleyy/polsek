@@ -102,6 +102,10 @@ export const reporters = sqliteTable(
     blockedReason: text("blocked_reason"),
     phoneVerified: integer("phone_verified", { mode: "boolean" }).notNull().default(true),
     lastNoticeAt: text("last_notice_at"),
+    /** Blokir otomatis berakhir di waktu ini; null = permanen (blokir manual). */
+    blockedUntil: text("blocked_until"),
+    /** Sinyal spam sebelum waktu ini tidak dihitung (diisi saat blokir dibuka). */
+    spamResetAt: text("spam_reset_at"),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull()
   },
@@ -238,6 +242,8 @@ export const waGroups = sqliteTable("wa_groups", {
   jid: text("jid").notNull().unique(),
   purpose: text("purpose").notNull(),
   active: integer("active", { mode: "boolean" }).notNull().default(true),
+  /** JSON array jenis aduan yang diteruskan ke grup ini; ["*"] = semua. */
+  categories: text("categories").notNull().default("[]"),
   createdAt: text("created_at").notNull()
 });
 
@@ -311,6 +317,80 @@ export const pushSubscriptions = sqliteTable(
     lastSeenAt: text("last_seen_at").notNull()
   },
   (table) => [index("idx_push_officer").on(table.officerId)]
+);
+
+/** Laporan Polisi Model A/B; isi lengkap terenkripsi di dataEnc. */
+export const policeReports = sqliteTable(
+  "police_reports",
+  {
+    id: text("id").primaryKey(),
+    unitId: text("unit_id")
+      .notNull()
+      .references(() => units.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull().default("lp"),
+    model: text("model").notNull(),
+    reportNo: text("report_no").notNull(),
+    ticketId: text("ticket_id").references(() => tickets.id, { onDelete: "set null" }),
+    reporterName: text("reporter_name").notNull(),
+    incident: text("incident").notNull().default(""),
+    incidentAt: text("incident_at"),
+    /** Kelurahan/desa TKP (LP tindak pidana) untuk pemetaan. */
+    regionId: text("region_id").references(() => regions.id),
+    /** Jenis kejahatan (LP tindak pidana) untuk pemetaan. */
+    crimeType: text("crime_type"),
+    dataEnc: text("data_enc").notNull(),
+    createdBy: text("created_by").references(() => officers.id),
+    updatedBy: text("updated_by").references(() => officers.id),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull()
+  },
+  (table) => [
+    uniqueIndex("uq_police_reports_no").on(table.unitId, table.reportNo),
+    index("idx_police_reports_created").on(table.unitId, table.createdAt)
+  ]
+);
+
+/** Konfirmasi "aduan sudah tertangani?" ke pelapor / anggota penanggap. */
+export const ticketConfirmations = sqliteTable(
+  "ticket_confirmations",
+  {
+    id: text("id").primaryKey(),
+    ticketId: text("ticket_id")
+      .notNull()
+      .references(() => tickets.id, { onDelete: "cascade" }),
+    targetJid: text("target_jid"),
+    /** reporter | responder */
+    targetRole: text("target_role").notNull(),
+    officerId: text("officer_id").references(() => officers.id),
+    /** auto | manual */
+    source: text("source").notNull(),
+    /** pending | yes | no | expired | cancelled | skipped */
+    status: text("status").notNull(),
+    sentAt: text("sent_at").notNull(),
+    expiresAt: text("expires_at"),
+    answeredAt: text("answered_at"),
+    answerText: text("answer_text"),
+    createdBy: text("created_by").references(() => officers.id)
+  },
+  (table) => [
+    index("idx_confirmations_ticket").on(table.ticketId, table.targetRole),
+    index("idx_confirmations_pending").on(table.status, table.targetJid)
+  ]
+);
+
+/** Sinyal perilaku untuk detektor spam laporan darurat. */
+export const spamSignals = sqliteTable(
+  "spam_signals",
+  {
+    id: text("id").primaryKey(),
+    reporterId: text("reporter_id")
+      .notNull()
+      .references(() => reporters.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull(),
+    detail: text("detail"),
+    createdAt: text("created_at").notNull()
+  },
+  (table) => [index("idx_spam_signals_reporter").on(table.reporterId, table.createdAt)]
 );
 
 export const auditLogs = sqliteTable(

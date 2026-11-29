@@ -33,6 +33,9 @@ const DataPage = lazy(() =>
 const ReportsPage = lazy(() =>
   import("./components/ReportsPage").then((module) => ({ default: module.ReportsPage }))
 );
+const PoliceReportPage = lazy(() =>
+  import("./components/PoliceReportPage").then((module) => ({ default: module.PoliceReportPage }))
+);
 const AnalyticsPage = lazy(() =>
   import("./components/AnalyticsPage").then((module) => ({ default: module.AnalyticsPage }))
 );
@@ -65,6 +68,8 @@ export default function App() {
   const [view, setView] = useState<View>("live");
   // Menu yang disembunyikan admin untuk role user ini (dari login / /api/me).
   const [hiddenMenus, setHiddenMenus] = useState<View[]>([]);
+  /** Boleh melihat nomor telepon pelapor (diatur admin di Sistem). */
+  const [canViewPhone, setCanViewPhone] = useState(false);
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [detail, setDetail] = useState<TicketDetail | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -203,6 +208,7 @@ export default function App() {
       if (configResult.status === "fulfilled") setConfig(configResult.value);
       if (meResult.status === "fulfilled") {
         setHiddenMenus(meResult.value.hiddenMenus ?? []);
+        setCanViewPhone(Boolean(meResult.value.canViewPhone));
         acceptUser(meResult.value.user);
       }
       setBootLoading(false);
@@ -440,6 +446,7 @@ export default function App() {
     try {
       const result = await api.login(username, password, totp);
       setHiddenMenus(result.hiddenMenus ?? []);
+      setCanViewPhone(Boolean(result.canViewPhone));
       acceptUser(result.user);
       setConfig((previous) =>
         previous
@@ -663,6 +670,8 @@ export default function App() {
 
   function handleView(next: View) {
     if (user && !visibleViews(user.role, hiddenMenus).includes(next)) return;
+    // Aduan punya panel detail sendiri: jangan langsung terbuka karena pilihan di Live.
+    if (next === "reports" && view !== "reports") closeDetail();
     setView(next);
     document.body.classList.remove("detail-open");
   }
@@ -694,7 +703,7 @@ export default function App() {
   const activeCount = tickets.filter((ticket) =>
     ["baru", "diterima", "otw", "ditkp", "ditunda"].includes(ticket.status)
   ).length;
-  const canRevealPhone = ["admin", "pawas", "piket", "kapolsek", "urc"].includes(user.role);
+  const canRevealPhone = canViewPhone || user.role === "admin";
   // Daftar Laporan dimuat ulang bila antrean live berubah (tiket baru/terupdate).
   const reportsRefreshKey = tickets.reduce(
     (key, ticket) => (ticket.updatedAt > key ? ticket.updatedAt : key),
@@ -759,10 +768,24 @@ export default function App() {
           <ReportsPage
             regions={regions}
             refreshKey={reportsRefreshKey}
-            onOpenTicket={openTicketFromMap}
+            onOpenTicket={(id) => void selectTicket(id)}
             onToast={showToast}
+            detail={detail}
+            selectedId={selectedId}
+            onCloseDetail={closeDetail}
+            detailProps={{
+              userRole: user.role,
+              officers,
+              busy,
+              canRevealPhone,
+              onTransition: handleTransition,
+              onNote: handleNote,
+              onMerged: handleMerged
+            }}
           />
         ) : null}
+
+        {view === "lp" ? <PoliceReportPage role={user.role} regions={regions} onToast={showToast} /> : null}
 
         {view === "analytics" ? (
           <AnalyticsPage
@@ -786,12 +809,19 @@ export default function App() {
             tickets={tickets}
             regions={regions}
             selectedId={selectedId}
+            canViewLp={["admin", "pawas", "piket", "kapolsek"].includes(user.role)}
             onSelect={(id) => void selectTicket(id)}
             onOpenTicket={openTicketFromMap}
           />
         ) : null}
 
-        {view === "data" ? <DataPage onToast={showToast} /> : null}
+        {view === "data" ? (
+          <DataPage
+            canDeleteReporter={user.role === "admin"}
+            canViewPhone={canRevealPhone}
+            onToast={showToast}
+          />
+        ) : null}
 
         {view === "handover" ? (
           <HandoverPage user={user} onToast={showToast} onOpenTicket={openTicketFromMap} />
