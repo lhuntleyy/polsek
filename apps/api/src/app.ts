@@ -28,6 +28,10 @@ import { registerReporterRoutes } from "./routes/reporters.js";
 import { registerPoliceReportRoutes } from "./routes/police-reports.js";
 import { registerPushRoutes } from "./routes/push.js";
 import { registerMapStatsRoutes } from "./routes/map-stats.js";
+import { registerWilayahRoutes } from "./routes/wilayah.js";
+import { registerActivityRoutes } from "./routes/activities.js";
+import { sweepStagedActivityPhotos } from "./lib/activity.js";
+import { runWilayahAutoSync } from "./lib/wilayah-sync.js";
 import { sweepMaintenance, sweepStagedMedia } from "./lib/media.js";
 import { runEscalations } from "./lib/escalation.js";
 import { runConfirmations } from "./lib/confirmation.js";
@@ -266,6 +270,8 @@ export async function buildApp(
   registerPoliceReportRoutes(app);
   registerPushRoutes(app);
   registerMapStatsRoutes(app);
+  registerWilayahRoutes(app);
+  registerActivityRoutes(app);
 
   try {
     sweepStagedMedia(app.db, config);
@@ -276,6 +282,7 @@ export async function buildApp(
   const mediaSweep = setInterval(() => {
     try {
       sweepStagedMedia(app.db, config);
+      sweepStagedActivityPhotos(app);
       sweepMaintenance(handle.sqlite);
     } catch (error) {
       app.log.warn({ err: error }, "Gagal membersihkan media staging lama");
@@ -318,6 +325,16 @@ export async function buildApp(
   }, 15 * 60_000);
   digestSweep.unref();
 
+  // Sinkron data wilayah dari Google Sheets: dicek tiap 30 menit, jalan sekali sehari.
+  const wilayahSweep = setInterval(() => {
+    try {
+      if (runWilayahAutoSync(app)) app.log.info("Sinkronisasi data wilayah harian dimulai");
+    } catch (error) {
+      app.log.warn({ err: error }, "Gagal menjadwalkan sinkronisasi data wilayah");
+    }
+  }, 30 * 60_000);
+  wilayahSweep.unref();
+
   if (options.seed) {
     await seedDatabase(config, handle);
   }
@@ -326,6 +343,7 @@ export async function buildApp(
     clearInterval(mediaSweep);
     clearInterval(escalationSweep);
     clearInterval(digestSweep);
+    clearInterval(wilayahSweep);
     app.bus.stopHeartbeat();
     handle.close();
   });

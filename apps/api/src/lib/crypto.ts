@@ -10,6 +10,7 @@ import { normalizePhone } from "@sigap/core";
 const AAD = Buffer.from("sigap:phone:v1");
 const TOTP_AAD = Buffer.from("sigap:totp:v1");
 const LP_AAD = Buffer.from("sigap:lp:v1");
+const WILAYAH_AAD = Buffer.from("sigap:wilayah:v1");
 
 function encryptValue(value: string, keyBase64: string, aad: Buffer): string {
   const key = Buffer.from(keyBase64, "base64");
@@ -85,4 +86,13 @@ export function encryptReportData(value: string, keyBase64: string): string {
 
 export function decryptReportData(payload: string, keyBase64: string): string {
   return decryptValue(payload, keyBase64, LP_AAD);
+}
+
+/** Kontak data wilayah (TOGA, kepala sekolah, pengurus tempat ibadah). */
+export function encryptWilayahData(value: string, keyBase64: string): string {
+  return encryptValue(value, keyBase64, WILAYAH_AAD);
+}
+
+export function decryptWilayahData(payload: string, keyBase64: string): string {
+  return decryptValue(payload, keyBase64, WILAYAH_AAD);
 }

@@ -1,14 +1,16 @@
 import { ROLES, type Role } from "./types.js";
 
 /** Menu navigasi dashboard (urutan = urutan tampil). */
-export const MENU_IDS = ["live", "reports", "lp", "map", "analytics", "data", "handover", "system", "guide"] as const;
+export const MENU_IDS = ["live", "reports", "lp", "kegiatan", "map", "wilayah", "analytics", "data", "handover", "system", "guide"] as const;
 export type MenuId = (typeof MENU_IDS)[number];
 
 export const MENU_LABELS: Record<MenuId, string> = {
   live: "Live",
   reports: "Aduan",
   lp: "Laporan Polisi",
+  kegiatan: "Laporan Kegiatan",
   map: "Peta",
+  wilayah: "Data Wilayah",
   analytics: "Analitik",
   data: "Data",
   handover: "Serah Terima",

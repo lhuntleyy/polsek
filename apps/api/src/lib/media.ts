@@ -243,7 +243,7 @@ function mediaDirOf(config: AppConfig): string {
   return resolve(config.mediaDir);
 }
 
-function safeJoin(config: AppConfig, relative: string): string {
+export function safeJoin(config: AppConfig, relative: string): string {
   const root = mediaDirOf(config);
   const absolute = resolve(root, relative);
   if (absolute !== root && !absolute.startsWith(`${root}${sep}`)) {
@@ -252,7 +252,7 @@ function safeJoin(config: AppConfig, relative: string): string {
   return absolute;
 }
 
-function writeBuffer(config: AppConfig, relative: string, buffer: Buffer): void {
+export function writeBuffer(config: AppConfig, relative: string, buffer: Buffer): void {
   const absolute = safeJoin(config, relative);
   mkdirSync(dirname(absolute), { recursive: true });
   const temp = `${absolute}.${randomUUID()}.tmp`;

@@ -23,9 +23,11 @@ import { runMigrations } from "../db/migrate.js";
 import {
   decryptPhone,
   decryptReportData,
+  decryptWilayahData,
   decryptTotpSecret,
   encryptPhone,
   encryptReportData,
+  encryptWilayahData,
   encryptTotpSecret,
   hashPhone
 } from "../lib/crypto.js";
@@ -76,6 +78,11 @@ const policeReports = sqlite
   .all() as Array<{ id: string; data_enc: string }>;
 const updatePoliceReport = sqlite.prepare("UPDATE police_reports SET data_enc = ? WHERE id = ?");
 let policeReportCount = 0;
+const wilayahRows = sqlite
+  .prepare("SELECT id, contacts_enc FROM wilayah_desa WHERE contacts_enc IS NOT NULL")
+  .all() as Array<{ id: string; contacts_enc: string }>;
+const updateWilayah = sqlite.prepare("UPDATE wilayah_desa SET contacts_enc = ? WHERE id = ?");
+let wilayahCount = 0;
 
 let reporterCount = 0;
 let officerCount = 0;
@@ -115,6 +122,15 @@ sqlite.transaction(() => {
       failures.push(`laporan polisi ${row.id}: ${(error as Error).message}`);
     }
   }
+  for (const row of wilayahRows) {
+    try {
+      const data = decryptWilayahData(row.contacts_enc, config.SIGAP_PHONE_KEY);
+      updateWilayah.run(encryptWilayahData(data, fresh.SIGAP_PHONE_KEY), row.id);
+      wilayahCount += 1;
+    } catch (error) {
+      failures.push(`data wilayah ${row.id}: ${(error as Error).message}`);
+    }
+  }
   if (failures.length > 0) {
     throw new Error(`Rotasi dibatalkan, ${failures.length} data gagal didekripsi:\n${failures.join("\n")}`);
   }
@@ -125,7 +141,7 @@ sqlite.transaction(() => {
 
 handle.close();
 console.log(
-  `Re-enkripsi selesai: ${reporterCount} pelapor, ${officerCount} TOTP petugas, ${policeReportCount} Laporan Polisi. Semua sesi dicabut.`
+  `Re-enkripsi selesai: ${reporterCount} pelapor, ${officerCount} TOTP petugas, ${policeReportCount} Laporan Polisi, ${wilayahCount} data wilayah. Semua sesi dicabut.`
 );
 
 if (envPath) {

@@ -16,6 +16,13 @@ import type {
   HandoverSummary,
   MapMode,
   MapStats,
+  ActivityInput,
+  ActivityPhoto,
+  ActivityReport,
+  WilayahDetail,
+  WilayahSource,
+  WilayahSummary,
+  WilayahSyncState,
   ManualTicketPayload,
   MenuId,
   Priority,
@@ -373,6 +380,97 @@ export const api = {
     }),
 
   analytics: () => request<AnalyticsSummary>("/api/analytics/summary"),
+
+  activities: (filters: { from?: string; to?: string; q?: string; mine?: boolean; limit?: number; offset?: number } = {}) =>
+    request<{ items: ActivityReport[]; total: number; demoCount: number }>(
+      `/api/activities${queryString({
+        from: filters.from,
+        to: filters.to,
+        q: filters.q,
+        mine: filters.mine ? "1" : undefined,
+        limit: filters.limit,
+        offset: filters.offset
+      })}`
+    ),
+
+  activity: (id: string) => request<{ item: ActivityReport }>(`/api/activities/${encodeURIComponent(id)}`),
+
+  createActivity: (input: ActivityInput) =>
+    request<{ item: ActivityReport }>("/api/activities", { method: "POST", body: JSON.stringify(input) }),
+
+  updateActivity: (id: string, input: ActivityInput) =>
+    request<{ item: ActivityReport }>(`/api/activities/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(input)
+    }),
+
+  deleteActivity: (id: string) =>
+    request<{ ok: boolean }>(`/api/activities/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  /** Unggah satu foto dokumentasi (dengan progres). */
+  uploadActivityPhoto: (file: Blob, filename: string, onProgress?: (fraction: number) => void) =>
+    new Promise<ActivityPhoto>((resolve, reject) => {
+      const form = new FormData();
+      form.append("file", file, filename);
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/activity-photos");
+      xhr.withCredentials = true;
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) onProgress?.(event.loaded / event.total);
+      };
+      xhr.onload = () => {
+        let data: { photo?: ActivityPhoto; error?: { code?: string; message?: string } } | null = null;
+        try {
+          data = JSON.parse(xhr.responseText);
+        } catch {
+          data = null;
+        }
+        if (xhr.status >= 200 && xhr.status < 300 && data?.photo) resolve(data.photo);
+        else
+          reject(
+            new ApiError(xhr.status, data?.error?.code ?? "upload_failed", data?.error?.message ?? `Upload gagal (${xhr.status})`)
+          );
+      };
+      xhr.onerror = () => reject(new ApiError(0, "network", "Koneksi terputus saat mengunggah foto."));
+      xhr.send(form);
+    }),
+
+  deleteActivityPhoto: (id: string) =>
+    request<{ ok: boolean }>(`/api/activity-photos/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  setActivityDemo: (enabled: boolean) =>
+    request<{ demoCount: number }>("/api/activities/demo", { method: "POST", body: JSON.stringify({ enabled }) }),
+
+  wilayah: () =>
+    request<{ items: WilayahSummary[]; source: WilayahSource; state: WilayahSyncState }>("/api/wilayah"),
+
+  wilayahDetail: (id: string) =>
+    request<{ item: WilayahDetail }>(`/api/wilayah/${encodeURIComponent(id)}`),
+
+  saveWilayahSource: (source: { url: string; sheet: string; autoSync: boolean }) =>
+    request<{ source: WilayahSource }>("/api/wilayah/source", { method: "PUT", body: JSON.stringify(source) }),
+
+  /** Unduh PDF laporan data wilkum (seluruhnya atau satu kecamatan). */
+  wilayahReport: async (options: { kecamatan: string | null; isi: "ringkas" | "lengkap" }) => {
+    const response = await fetch(
+      `/api/wilayah/report.pdf${queryString({ kecamatan: options.kecamatan ?? undefined, isi: options.isi })}`,
+      { credentials: "include" }
+    );
+    if (!response.ok) {
+      let message = `Gagal membuat PDF (${response.status})`;
+      try {
+        message = ((await response.json()) as { error?: { message?: string } }).error?.message ?? message;
+      } catch {
+        // respons bukan JSON
+      }
+      throw new ApiError(response.status, "report_failed", message);
+    }
+    const disposition = response.headers.get("content-disposition") ?? "";
+    const filename = disposition.match(/filename="([^"]+)"/)?.[1] ?? "data-wilkum.pdf";
+    return { blob: await response.blob(), filename };
+  },
+
+  syncWilayah: () => request<{ state: WilayahSyncState }>("/api/wilayah/sync", { method: "POST", body: "{}" }),
 
   mapStats: (mode: MapMode, range: { from?: string; to?: string } = {}) =>
     request<MapStats>(`/api/map-stats${queryString({ mode, from: range.from, to: range.to })}`),

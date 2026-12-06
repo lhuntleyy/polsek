@@ -6,6 +6,8 @@ import {
   Bell,
   BellOff,
   BookOpen,
+  Building2,
+  ClipboardList,
   Database,
   FileSignature,
   FileText,
@@ -42,7 +44,9 @@ const VIEWS: Array<{
     icon: FileSignature,
     roles: ["admin", "pawas", "piket", "kapolsek"]
   },
+  { id: "kegiatan", label: "Kegiatan", title: "Laporan Kegiatan", icon: ClipboardList },
   { id: "map", label: "Peta", title: "Peta Wilkum", icon: Map },
+  { id: "wilayah", label: "Wilayah", title: "Data Wilayah", icon: Building2 },
   { id: "analytics", label: "Analitik", title: "Analitik", icon: BarChart3 },
   {
     id: "data",
@@ -66,7 +70,9 @@ const VIEW_SUBTITLE: Record<View, string> = {
   live: "ini ringkasan piket hari ini.",
   reports: "semua aduan yang sudah masuk.",
   lp: "pembuatan dan cetak Laporan Polisi.",
+  kegiatan: "laporan kegiatan & dokumentasi.",
   map: "sebaran laporan di wilayah hukum.",
+  wilayah: "demografi & tokoh tiap kelurahan/desa.",
   analytics: "tren laporan dan kinerja respons.",
   data: "data tiket, wilayah, dan registry.",
   handover: "catatan serah terima antar-shift.",
@@ -133,6 +139,13 @@ export function Shell({
     const timer = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(timer);
   }, []);
+
+  // Bottom-nav HP bisa digeser: pastikan menu aktif selalu terlihat.
+  useEffect(() => {
+    document
+      .querySelector(".rail-nav .rail-item.is-active")
+      ?.scrollIntoView({ block: "nearest", inline: "center", behavior: "smooth" });
+  }, [view]);
 
   const hour = Number(
     new Intl.DateTimeFormat("en-GB", {

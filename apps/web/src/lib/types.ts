@@ -148,6 +148,8 @@ export interface UnitSettings {
   emergencySpamBlockDays: number;
   /** Role yang boleh melihat nomor telepon pelapor (admin selalu boleh). */
   phoneViewRoles: Role[];
+  /** Role yang boleh membuka menu Laporan Kegiatan. */
+  activityReportRoles?: Role[];
   /** Menu yang disembunyikan admin per role. */
   menuHidden: Partial<Record<Role, MenuId[]>>;
 }
@@ -157,7 +159,9 @@ export type MenuId =
   | "live"
   | "reports"
   | "lp"
+  | "kegiatan"
   | "map"
+  | "wilayah"
   | "analytics"
   | "data"
   | "handover"
@@ -439,4 +443,108 @@ export interface MapStats extends MapStatsBucket {
   to: string | null;
   unmapped: number;
   regions: Array<MapStatsBucket & { regionId: string }>;
+}
+
+export interface SchoolCount {
+  negeri: number;
+  swasta: number;
+}
+
+export interface WilayahFasilitas {
+  sekolah: Partial<Record<"tk" | "sd" | "smp" | "sma" | "smk" | "universitas", SchoolCount>>;
+  ibadah: Partial<Record<"masjid" | "gereja" | "vihara" | "pura" | "klenteng" | "lainnya", number>>;
+}
+
+export interface WilayahSummary {
+  id: string;
+  key: string;
+  name: string;
+  jenis: "desa" | "kelurahan";
+  kecamatan: string;
+  sourceName: string;
+  luas: string | null;
+  rt: number | null;
+  rw: number | null;
+  kk: number | null;
+  laki: number | null;
+  perempuan: number | null;
+  total: number | null;
+  lansia: number | null;
+  balita: number | null;
+  ibuHamil: number | null;
+  fasilitas: WilayahFasilitas;
+  counts: { toga: number; sekolah: number; ibadah: number };
+  warnings: string[];
+  regionId: string | null;
+  regionName: string | null;
+  syncedAt: string;
+}
+
+export type SchoolLevel = "TK" | "SD" | "SMP" | "SMA" | "SMK" | "PT" | "Lainnya";
+export type WorshipKind = "masjid" | "musholla" | "gereja" | "vihara" | "pura" | "klenteng" | "lainnya";
+
+export interface WilayahContacts {
+  toga: Array<{ nama: string; hp: string | null; alamat: string | null }>;
+  sekolah: Array<{ tingkat: SchoolLevel; nama: string; alamat: string | null; kepala: string | null; hp: string | null }>;
+  ibadah: Array<{ jenis: WorshipKind; nama: string; alamat: string | null; pengurus: string | null; hp: string | null }>;
+}
+
+export interface WilayahDetail extends WilayahSummary {
+  contacts: WilayahContacts;
+}
+
+export interface WilayahSyncState {
+  status: "never" | "running" | "ok" | "error";
+  lastAttemptAt: string | null;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  durationMs: number | null;
+  summary: {
+    desa: number;
+    toga: number;
+    sekolah: number;
+    ibadah: number;
+    warnings: number;
+    unmatched: string[];
+  } | null;
+}
+
+export interface WilayahSource {
+  configured: boolean;
+  sheet: string;
+  autoSync: boolean;
+  url?: string;
+}
+
+export interface ActivityPhoto {
+  id: string;
+  width: number | null;
+  height: number | null;
+  url: string;
+  thumbUrl: string;
+}
+
+export interface ActivityReport {
+  id: string;
+  kegiatan: string;
+  lokasi: string;
+  /** YYYY-MM-DD */
+  tanggal: string;
+  detail: string;
+  isDemo: boolean;
+  createdBy: string | null;
+  creatorName: string | null;
+  creatorRank: string | null;
+  createdAt: string;
+  updatedAt: string;
+  canEdit: boolean;
+  photos: ActivityPhoto[];
+}
+
+export interface ActivityInput {
+  kegiatan: string;
+  lokasi: string;
+  tanggal: string;
+  detail: string;
+  photoIds: string[];
 }

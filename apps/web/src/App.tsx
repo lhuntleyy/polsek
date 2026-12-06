@@ -24,6 +24,12 @@ import { AlarmBanner } from "./components/AlarmBanner";
 const MapPage = lazy(() =>
   import("./components/MapPage").then((module) => ({ default: module.MapPage }))
 );
+const KegiatanPage = lazy(() =>
+  import("./components/KegiatanPage").then((module) => ({ default: module.KegiatanPage }))
+);
+const WilayahPage = lazy(() =>
+  import("./components/WilayahPage").then((module) => ({ default: module.WilayahPage }))
+);
 const HandoverPage = lazy(() =>
   import("./components/HandoverPage").then((module) => ({ default: module.HandoverPage }))
 );
@@ -814,6 +820,10 @@ export default function App() {
             onOpenTicket={openTicketFromMap}
           />
         ) : null}
+
+        {view === "kegiatan" ? <KegiatanPage user={user} onToast={showToast} /> : null}
+
+        {view === "wilayah" ? <WilayahPage isAdmin={user.role === "admin"} onToast={showToast} /> : null}
 
         {view === "data" ? (
           <DataPage

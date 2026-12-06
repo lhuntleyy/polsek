@@ -136,6 +136,7 @@ export const settingsPatchSchema = z
     emergency_spam_guard: z.boolean().optional(),
     emergency_spam_block_days: z.number().int().min(0).max(365).optional(),
     phone_view_roles: z.array(z.enum(ROLES)).max(ROLES.length).optional(),
+    activity_report_roles: z.array(z.enum(ROLES)).max(ROLES.length).optional(),
     menu_hidden: z
       .partialRecord(z.enum(ROLES), z.array(z.enum(MENU_IDS)).max(MENU_IDS.length))
       .optional()

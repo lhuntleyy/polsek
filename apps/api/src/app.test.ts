@@ -2,7 +2,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { authenticator } from "otplib";
 import sharp from "sharp";
@@ -15,6 +15,9 @@ import { runEscalations } from "./lib/escalation.js";
 import { runConfirmations } from "./lib/confirmation.js";
 import { runDailyDigest } from "./lib/digest.js";
 import { nextTicketNumber } from "./lib/ticket-number.js";
+import { runWilayahAutoSync } from "./lib/wilayah-sync.js";
+import { sweepStagedActivityPhotos } from "./lib/activity.js";
+import { buildWilayahWorkbook } from "./lib/__fixtures__/wilayah-workbook.js";
 
 let app: FastifyInstance;
 let cookie: string;
@@ -243,7 +246,7 @@ describe("API foundation", () => {
       method: "PATCH",
       url: "/api/settings",
       headers: { cookie: adminCookie },
-      payload: { menu_hidden: { bhabin: ["live", "reports", "map", "analytics", "system", "guide"] } }
+      payload: { menu_hidden: { bhabin: ["live", "reports", "kegiatan", "map", "wilayah", "analytics", "system", "guide"] } }
     });
     expect(empty.statusCode).toBe(400);
 
@@ -3995,5 +3998,305 @@ describe("Statistik peta aduan & LP", () => {
     expect(after.total).toBe(before.total + 1);
     expect(after.types.find((type) => type.key === "uji peta")?.count).toBe(1);
     expect(after.regions.find((region) => region.regionId === regionId)?.total).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe("Data wilayah dari Google Sheets", () => {
+  const SHEET_URL = "https://docs.google.com/spreadsheets/d/FIKTIF0000000000000000000/edit#gid=1";
+  const xlsxResponse = (buffer: Buffer) =>
+    new Response(new Uint8Array(buffer), {
+      status: 200,
+      headers: { "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }
+    });
+
+  it("lets only admin configure the source and run a sync", async () => {
+    const piket = await loginCookie("piket", "Demo#12345");
+    const admin = await loginCookie("admin", "Admin#12345");
+    const payload = { url: SHEET_URL, sheet: "TELUKNAGA", autoSync: true };
+    expect(
+      (await app.inject({ method: "PUT", url: "/api/wilayah/source", headers: { cookie: piket }, payload })).statusCode
+    ).toBe(403);
+    expect(
+      (await app.inject({ method: "POST", url: "/api/wilayah/sync", headers: { cookie: piket } })).statusCode
+    ).toBe(403);
+    const bad = await app.inject({
+      method: "PUT",
+      url: "/api/wilayah/source",
+      headers: { cookie: admin },
+      payload: { ...payload, url: "https://example.com/data.xlsx" }
+    });
+    expect(bad.statusCode).toBe(400);
+    const saved = await app.inject({ method: "PUT", url: "/api/wilayah/source", headers: { cookie: admin }, payload });
+    expect(saved.statusCode).toBe(200);
+  });
+
+  it("downloads the sheet in memory, stores desa data and encrypts contacts", async () => {
+    const admin = await loginCookie("admin", "Admin#12345");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(xlsxResponse(await buildWilayahWorkbook()));
+    try {
+      const sync = await app.inject({ method: "POST", url: "/api/wilayah/sync", headers: { cookie: admin } });
+      expect(sync.statusCode).toBe(200);
+      expect(sync.json().state).toMatchObject({ status: "ok", summary: { desa: 3, toga: 3, sekolah: 3, ibadah: 3 } });
+      expect(String(fetchSpy.mock.calls[0]?.[0])).toBe(
+        "https://docs.google.com/spreadsheets/d/FIKTIF0000000000000000000/export?format=xlsx"
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    const raw = app.sqlite.prepare("SELECT contacts_enc FROM wilayah_desa").all() as Array<{ contacts_enc: string }>;
+    expect(raw.every((row) => !row.contacts_enc.includes("0812") && !row.contacts_enc.includes("FIKTIF"))).toBe(true);
+
+    const urc = await loginCookie("urc", "Demo#12345");
+    const list = await app.inject({ method: "GET", url: "/api/wilayah", headers: { cookie: urc } });
+    expect(list.statusCode).toBe(200);
+    const body = list.json() as {
+      items: Array<{ id: string; name: string; total: number; counts: { toga: number } }>;
+      source: { configured: boolean; url?: string };
+    };
+    expect(body.source.configured).toBe(true);
+    expect(body.source.url).toBeUndefined();
+    const barat = body.items.find((item) => item.name === "Kp. Contoh Barat");
+    expect(barat).toMatchObject({ total: 3100, counts: { toga: 2 } });
+
+    const detail = await app.inject({ method: "GET", url: `/api/wilayah/${barat?.id}`, headers: { cookie: urc } });
+    expect(detail.json().item.contacts.toga[0]).toEqual({
+      nama: "UST. FIKTIF SATU",
+      hp: "081200000001",
+      alamat: "KP. CONTOH BARAT"
+    });
+  });
+
+  it("keeps existing data when a download fails and removes desa dropped from the sheet", async () => {
+    const admin = await loginCookie("admin", "Admin#12345");
+    const failing = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response("<html>login</html>", { status: 200, headers: { "content-type": "text/html" } }));
+    try {
+      const sync = await app.inject({ method: "POST", url: "/api/wilayah/sync", headers: { cookie: admin } });
+      expect(sync.json().state).toMatchObject({ status: "error" });
+      expect(sync.json().state.lastError).toContain("bukan file xlsx");
+    } finally {
+      failing.mockRestore();
+    }
+    const count = () => (app.sqlite.prepare("SELECT COUNT(*) AS n FROM wilayah_desa").get() as { n: number }).n;
+    expect(count()).toBe(3);
+
+    const smaller = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(xlsxResponse(await buildWilayahWorkbook({ withDummyJaya: false })));
+    try {
+      const sync = await app.inject({ method: "POST", url: "/api/wilayah/sync", headers: { cookie: admin } });
+      expect(sync.json().state.status).toBe("ok");
+    } finally {
+      smaller.mockRestore();
+    }
+    expect(count()).toBe(2);
+  });
+
+  it("generates the wilkum PDF report for all kecamatan or one kecamatan", async () => {
+    const urc = await loginCookie("urc", "Demo#12345");
+    const all = await app.inject({ method: "GET", url: "/api/wilayah/report.pdf?isi=lengkap", headers: { cookie: urc } });
+    expect(all.statusCode).toBe(200);
+    expect(all.headers["content-type"]).toContain("application/pdf");
+    expect(all.headers["content-disposition"]).toContain("data-wilkum-semua-kecamatan-lengkap");
+    expect(all.rawPayload.subarray(0, 5).toString()).toBe("%PDF-");
+
+    const one = await app.inject({
+      method: "GET",
+      url: "/api/wilayah/report.pdf?kecamatan=teluknaga&isi=ringkas",
+      headers: { cookie: urc }
+    });
+    expect(one.statusCode).toBe(200);
+    expect(one.headers["content-disposition"]).toContain("data-wilkum-teluknaga-ringkas");
+    expect(one.rawPayload.length).toBeLessThan(all.rawPayload.length);
+
+    const missing = await app.inject({
+      method: "GET",
+      url: "/api/wilayah/report.pdf?kecamatan=Antah%20Berantah",
+      headers: { cookie: urc }
+    });
+    expect(missing.statusCode).toBe(404);
+  });
+
+  it("runs the daily auto sync once per day after 02:00 local time", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(xlsxResponse(await buildWilayahWorkbook()));
+    try {
+      app.sqlite
+        .prepare("UPDATE settings SET value = json_set(value, '$.lastSyncAt', ?) WHERE key = 'wilayah_sync_state'")
+        .run("2026-01-01T10:00:00.000Z");
+      // 01.00 WIB: belum waktunya.
+      expect(runWilayahAutoSync(app, new Date("2026-01-02T18:00:00.000Z"))).toBe(false);
+      // 03.00 WIB hari berikutnya: jalan.
+      expect(runWilayahAutoSync(app, new Date("2026-01-02T20:00:00.000Z"))).toBe(true);
+      await vi.waitFor(() => {
+        const state = app.sqlite.prepare("SELECT value FROM settings WHERE key = 'wilayah_sync_state'").get() as {
+          value: string;
+        };
+        expect(JSON.parse(state.value).status).toBe("ok");
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
+describe("Laporan Kegiatan", () => {
+  const upload = async (cookie: string, data: Buffer, contentType = "image/jpeg") => {
+    const boundary = `----sigap${randomUUID()}`;
+    return app.inject({
+      method: "POST",
+      url: "/api/activity-photos",
+      headers: { cookie, "content-type": `multipart/form-data; boundary=${boundary}` },
+      payload: multipartBody(boundary, {}, [{ name: "file", filename: "foto.jpg", contentType, data }])
+    });
+  };
+  const photoWithGps = () =>
+    sharp({ create: { width: 900, height: 600, channels: 3, background: { r: 30, g: 90, b: 160 } } })
+      .withExif({ IFD0: { Make: "KameraUji", Model: "HP Uji" } })
+      .jpeg()
+      .toBuffer();
+
+  it("lets admin choose which roles can open the menu", async () => {
+    const admin = await loginCookie("admin", "Admin#12345");
+    const urc = await loginCookie("urc", "Demo#12345");
+    expect((await app.inject({ method: "GET", url: "/api/activities", headers: { cookie: urc } })).statusCode).toBe(200);
+    const saved = await app.inject({
+      method: "PATCH",
+      url: "/api/settings",
+      headers: { cookie: admin },
+      payload: { activity_report_roles: ["piket", "pawas", "kapolsek", "bhabin"] }
+    });
+    expect(saved.statusCode).toBe(200);
+    expect((await app.inject({ method: "GET", url: "/api/activities", headers: { cookie: urc } })).statusCode).toBe(403);
+    const me = await app.inject({ method: "GET", url: "/api/me", headers: { cookie: urc } });
+    expect(me.json().hiddenMenus).toContain("kegiatan");
+    expect((await app.inject({ method: "GET", url: "/api/activities", headers: { cookie: admin } })).statusCode).toBe(200);
+    await app.inject({
+      method: "PATCH",
+      url: "/api/settings",
+      headers: { cookie: admin },
+      payload: { activity_report_roles: ["admin", "kapolsek", "pawas", "piket", "urc", "bhabin"] }
+    });
+  });
+
+  it("creates a report with photos, strips photo metadata and exports PDFs", async () => {
+    const piket = await loginCookie("piket", "Demo#12345");
+    const piket2 = await loginCookie("piket2", "Demo#12345");
+    const admin = await loginCookie("admin", "Admin#12345");
+
+    expect((await upload(piket, Buffer.from("bukan gambar"), "image/jpeg")).statusCode).toBe(400);
+    expect((await upload(piket, Buffer.from("teks"), "text/plain")).statusCode).toBe(400);
+    const first = await upload(piket, await photoWithGps());
+    expect(first.statusCode).toBe(201);
+    const second = await upload(piket, await photoWithGps());
+    const photoIds = [first.json().photo.id as string, second.json().photo.id as string];
+
+    const stored = await app.inject({ method: "GET", url: `/api/activity-photos/${photoIds[0]}/full`, headers: { cookie: piket } });
+    expect(stored.statusCode).toBe(200);
+    expect(stored.headers["content-type"]).toBe("image/jpeg");
+    expect((await sharp(stored.rawPayload).metadata()).exif).toBeUndefined();
+
+    // Foto milik piket tidak boleh dipakai akun lain.
+    const stolen = await app.inject({
+      method: "POST",
+      url: "/api/activities",
+      headers: { cookie: piket2 },
+      payload: { kegiatan: "Coba curi foto", lokasi: "Uji", tanggal: "2026-12-01", photoIds }
+    });
+    expect(stolen.statusCode).toBe(403);
+
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/activities",
+      headers: { cookie: piket },
+      payload: {
+        kegiatan: "Patroli dialogis uji",
+        lokasi: "Pos kamling uji",
+        tanggal: "2026-12-01",
+        detail: "Uraian kegiatan uji.",
+        photoIds
+      }
+    });
+    expect(created.statusCode).toBe(201);
+    const item = created.json().item as { id: string; photos: Array<{ id: string }>; canEdit: boolean };
+    expect(item.photos.map((photo) => photo.id)).toEqual(photoIds);
+    expect(item.canEdit).toBe(true);
+
+    const list = await app.inject({ method: "GET", url: "/api/activities?from=2026-12-01&to=2026-12-07", headers: { cookie: piket2 } });
+    const listed = (list.json().items as Array<{ id: string; canEdit: boolean }>).find((row) => row.id === item.id);
+    expect(listed?.canEdit).toBe(false);
+
+    const forbiddenEdit = await app.inject({
+      method: "PUT",
+      url: `/api/activities/${item.id}`,
+      headers: { cookie: piket2 },
+      payload: { kegiatan: "Diubah orang lain", lokasi: "x", tanggal: "2026-12-01" }
+    });
+    expect(forbiddenEdit.statusCode).toBe(403);
+
+    // Hapus satu foto lewat ubah laporan: file foto ikut terhapus.
+    const edited = await app.inject({
+      method: "PUT",
+      url: `/api/activities/${item.id}`,
+      headers: { cookie: piket },
+      payload: { kegiatan: "Patroli dialogis uji (revisi)", lokasi: "Pos kamling uji", tanggal: "2026-12-02", photoIds: [photoIds[1]] }
+    });
+    expect(edited.statusCode).toBe(200);
+    expect(edited.json().item.photos).toHaveLength(1);
+    expect(
+      (await app.inject({ method: "GET", url: `/api/activity-photos/${photoIds[0]}/thumb`, headers: { cookie: piket } })).statusCode
+    ).toBe(404);
+
+    const pdf = await app.inject({ method: "GET", url: `/api/activities/${item.id}/pdf`, headers: { cookie: piket2 } });
+    expect(pdf.statusCode).toBe(200);
+    expect(pdf.rawPayload.subarray(0, 5).toString()).toBe("%PDF-");
+    expect(pdf.headers["content-disposition"]).toContain("laporan-kegiatan-2026-12-02");
+
+    const recap = await app.inject({
+      method: "GET",
+      url: "/api/activities/report.pdf?from=2026-11-30&to=2026-12-06&periode=mingguan",
+      headers: { cookie: piket }
+    });
+    expect(recap.statusCode).toBe(200);
+    expect(recap.rawPayload.subarray(0, 5).toString()).toBe("%PDF-");
+    const badRange = await app.inject({
+      method: "GET",
+      url: "/api/activities/report.pdf?from=2026-12-06&to=2026-11-30",
+      headers: { cookie: piket }
+    });
+    expect(badRange.statusCode).toBe(400);
+
+    const removed = await app.inject({ method: "DELETE", url: `/api/activities/${item.id}`, headers: { cookie: admin } });
+    expect(removed.statusCode).toBe(200);
+    const left = app.sqlite.prepare("SELECT COUNT(*) AS n FROM activity_photos WHERE id IN (?, ?)").get(...photoIds) as { n: number };
+    expect(left.n).toBe(0);
+  });
+
+  it("turns demo data on and off for admin only", async () => {
+    const piket = await loginCookie("piket", "Demo#12345");
+    const admin = await loginCookie("admin", "Admin#12345");
+    expect(
+      (await app.inject({ method: "POST", url: "/api/activities/demo", headers: { cookie: piket }, payload: { enabled: true } })).statusCode
+    ).toBe(403);
+    const on = await app.inject({ method: "POST", url: "/api/activities/demo", headers: { cookie: admin }, payload: { enabled: true } });
+    expect(on.statusCode).toBe(200);
+    expect(on.json().demoCount).toBe(12);
+    const list = await app.inject({ method: "GET", url: "/api/activities?limit=100", headers: { cookie: piket } });
+    expect(list.json().demoCount).toBe(12);
+    expect((list.json().items as Array<{ isDemo: boolean; photos: unknown[] }>).filter((row) => row.isDemo)[0]?.photos.length).toBeGreaterThan(0);
+    const off = await app.inject({ method: "POST", url: "/api/activities/demo", headers: { cookie: admin }, payload: { enabled: false } });
+    expect(off.json().demoCount).toBe(0);
+    expect((app.sqlite.prepare("SELECT COUNT(*) AS n FROM activity_reports WHERE is_demo = 1").get() as { n: number }).n).toBe(0);
+  }, 60_000);
+
+  it("sweeps photos that were uploaded but never saved", async () => {
+    const piket = await loginCookie("piket", "Demo#12345");
+    const staged = await upload(piket, await photoWithGps());
+    const id = staged.json().photo.id as string;
+    app.sqlite.prepare("UPDATE activity_photos SET created_at = ? WHERE id = ?").run("2020-01-01T00:00:00.000Z", id);
+    expect(sweepStagedActivityPhotos(app)).toBeGreaterThanOrEqual(1);
+    expect(app.sqlite.prepare("SELECT id FROM activity_photos WHERE id = ?").get(id)).toBeUndefined();
   });
 });

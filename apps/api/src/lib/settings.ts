@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import type { AppConfig } from "@sigap/config";
-import { ROLES, sanitizeMenuHidden, type MenuHidden, type Role, type SettingsPatch } from "@sigap/core";
+import { ROLES, sanitizeMenuHidden, type MenuHidden, type MenuId, type Role, type SettingsPatch } from "@sigap/core";
 import type { Db } from "../db/client.js";
 import { settings } from "../db/schema.js";
 import { DEFAULT_UNIT_ID } from "./constants.js";
@@ -27,6 +27,8 @@ export interface UnitSettings {
   emergencySpamBlockDays: number;
   /** Role yang boleh melihat nomor telepon pelapor (admin selalu boleh). */
   phoneViewRoles: Role[];
+  /** Role yang boleh membuka menu Laporan Kegiatan (admin selalu boleh). */
+  activityReportRoles: Role[];
   /** Menu yang disembunyikan admin per role. */
   menuHidden: MenuHidden;
 }
@@ -51,6 +53,7 @@ export function defaultsFromConfig(config: AppConfig): UnitSettings {
     emergencySpamGuard: false,
     emergencySpamBlockDays: 7,
     phoneViewRoles: ["admin", "kapolsek", "pawas", "piket", "urc"],
+    activityReportRoles: [...ROLES],
     menuHidden: {}
   };
 }
@@ -82,6 +85,7 @@ export function readSettings(db: Db, config: AppConfig): UnitSettings {
     else if (key === "pii_masking") result.piiMasking = row.value === "true";
     else if (key === "emergency_spam_guard") result.emergencySpamGuard = row.value === "true";
     else if (key === "phone_view_roles") result.phoneViewRoles = sanitizePhoneRoles(row.value);
+    else if (key === "activity_report_roles") result.activityReportRoles = sanitizePhoneRoles(row.value);
     else if (key === "emergency_spam_block_days") {
       const days = Number(row.value);
       if (Number.isFinite(days) && days >= 0) result.emergencySpamBlockDays = Math.floor(days);
@@ -181,4 +185,16 @@ function sanitizePhoneRoles(value: string): Role[] {
 /** Boleh melihat nomor telepon pelapor (tidak dimasker)? */
 export function canViewReporterPhone(settings: UnitSettings, role: string): boolean {
   return role === "admin" || settings.phoneViewRoles.includes(role as Role);
+}
+
+/** Boleh membuka menu Laporan Kegiatan? */
+export function canAccessActivityReports(settings: UnitSettings, role: string): boolean {
+  return role === "admin" || settings.activityReportRoles.includes(role as Role);
+}
+
+/** Menu tersembunyi untuk role ini: pengaturan admin + batas akses Laporan Kegiatan. */
+export function hiddenMenusFor(settings: UnitSettings, role: string): MenuId[] {
+  const hidden = [...(settings.menuHidden[role as Role] ?? [])];
+  if (!canAccessActivityReports(settings, role) && !hidden.includes("kegiatan")) hidden.push("kegiatan");
+  return hidden;
 }
