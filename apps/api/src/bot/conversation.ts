@@ -45,6 +45,7 @@ import {
 } from "../lib/spam-guard.js";
 import { nextTicketNumber } from "../lib/ticket-number.js";
 import { handleConfirmationReply } from "../lib/confirmation.js";
+import { recordTicketMessage } from "../lib/ticket-messages.js";
 import { groupsForTicket } from "../lib/group-routing.js";
 import {
   groupStatusMessage,
@@ -257,6 +258,8 @@ export function dispatchTicketToUrc(
  * Bila grup URC belum diatur, tiket tetap "baru" dan menunggu piket.
  */
 function autoDispatchEmergency(app: FastifyInstance, ticketId: string): boolean {
+  // Dimatikan admin di Sistem: darurat tetap P1 (alarm dashboard) tapi menunggu ACC piket.
+  if (!readSettings(app.db, app.config).emergencyAutoForward) return false;
   const current = app.db.select().from(tickets).where(eq(tickets.id, ticketId)).get();
   if (!current || groupsForTicket(app, current).length === 0) return false;
   const now = new Date().toISOString();
@@ -979,7 +982,10 @@ export function handleInbound(
   // Balasan IYA/TIDAK untuk konfirmasi "aduan sudah tertangani?" didahulukan.
   const confirmation = handleConfirmationReply(app, input);
   if (confirmation) return confirmation;
-  const result = handleInboundCore(app, input);
+  const result =
+    !input.isGroup && readSettings(app.db, app.config).operatorMode
+      ? handleOperatorInbound(app, input)
+      : handleInboundCore(app, input);
   // Nomor yang diblokir/terdeteksi spam tidak dibalas apa pun, termasuk peringatan banjir.
   if (input.isGroup || result.reason === "blocked_silent") return result;
   const count = recentInboundCount(app, input.chatJid);
@@ -994,6 +1000,163 @@ export function handleInbound(
     );
   }
   return { ...result, replies: others, reason: result.reason ?? "flood_throttled" };
+}
+
+const OPEN_STATUSES: TicketStatus[] = ["baru", "diterima", "otw", "ditkp", "ditunda"];
+/** Pesan lanjutan menyambung ke aduan yang masih terbuka & aktif dalam 24 jam terakhir. */
+const OPERATOR_THREAD_WINDOW_MS = 24 * 3600 * 1000;
+
+function operatorMessageBody(input: NormalizedInbound): { body: string; kind: "text" | "media" | "location" } {
+  const text = (input.text ?? "").trim();
+  if (input.location) {
+    const maps = `https://maps.google.com/?q=${input.location.lat},${input.location.lng}`;
+    return { body: [text, `📍 Lokasi dibagikan: ${maps}`].filter(Boolean).join("\n"), kind: "location" };
+  }
+  if (input.mediaIds?.length) {
+    const label = input.type === "video" ? "video" : input.type === "audio" ? "pesan suara" : "foto";
+    return { body: text || `[${input.mediaIds.length} ${label}]`, kind: "media" };
+  }
+  if (input.mediaError) return { body: text || `[Lampiran gagal diterima: ${input.mediaError}]`, kind: "media" };
+  return { body: text, kind: "text" };
+}
+
+/**
+ * Mode aduan langsung: bot tidak tanya-jawab. Pesan pertama membuat aduan,
+ * pesan berikutnya (selama aduan masih terbuka) masuk ke percakapan aduan itu,
+ * dan operator membalas pelapor lewat dashboard.
+ */
+function handleOperatorInbound(app: FastifyInstance, input: NormalizedInbound): ConversationResult {
+  const reporter = getReporter(app, input);
+  if (isReporterBlocked(app, reporter)) return { replies: [], reason: "blocked_silent" };
+  const settings = readSettings(app.db, app.config);
+  const { body, kind } = operatorMessageBody(input);
+  if (!body && !input.mediaIds?.length) return { replies: [], reason: "operator_empty" };
+  const replies: OutboxDraft[] = [];
+  const hooks: Array<() => void> = [];
+  const regionList = loadRegionInputs(app);
+  const now = new Date();
+
+  const open = app.db
+    .select()
+    .from(tickets)
+    .where(
+      and(
+        eq(tickets.reporterId, reporter.id),
+        eq(tickets.source, "wa"),
+        inArray(tickets.status, OPEN_STATUSES),
+        gte(tickets.updatedAt, new Date(now.getTime() - OPERATOR_THREAD_WINDOW_MS).toISOString())
+      )
+    )
+    .orderBy(desc(tickets.updatedAt))
+    .get();
+
+  const locationContext = (): ConversationContext => {
+    if (!input.location) return {};
+    const classification = classifyLocation(input.location, regionList);
+    return {
+      lat: input.location.lat,
+      lng: input.location.lng,
+      accuracyM: input.location.accuracyM,
+      regionId: classification.status === "outside" ? null : classification.regionId,
+      locationStatus: classification.status
+    };
+  };
+
+  let ticket: typeof tickets.$inferSelect;
+  let created = false;
+  if (open) {
+    ticket = open;
+    const attached = linkMediaToTicket(app.db, ticket.id, input.mediaIds, {
+      reporterId: reporter.id,
+      waChatJid: input.chatJid
+    });
+    recordMediaAttached(app, ticket.id, attached);
+    if (input.location && ticket.lat === null) updateTicketLocation(app, ticket.id, { ...locationContext(), address: ticket.address ?? undefined });
+    app.db.update(tickets).set({ updatedAt: now.toISOString() }).where(eq(tickets.id, ticket.id)).run();
+    // Foto/video susulan ikut diteruskan ke grup bila aduan sudah diteruskan.
+    if (attached > 0 && ticket.ackAt && input.mediaIds?.length) {
+      for (const groupJid of groupsForTicket(app, ticket)) {
+        for (const draft of groupMediaDrafts(app, ticket.id, ticket.ticketNo, groupJid, input.mediaIds)) {
+          replies.push(draft);
+        }
+      }
+    }
+  } else {
+    const text = (input.text ?? "").trim();
+    const emergency = isEmergencyText(text);
+    const inferred = inferCategory(text);
+    const result = createTicket(
+      app,
+      input,
+      reporter,
+      {
+        description: text || "(aduan berupa lampiran)",
+        category: inferred,
+        mediaIds: input.mediaIds,
+        ...locationContext()
+      },
+      { emergency, priority: emergency ? "P1" : undefined }
+    );
+    ticket = result.ticket;
+    created = true;
+    hooks.push(result.afterCommit);
+    app.db
+      .update(tickets)
+      .set({ internalNote: "Masuk lewat mode aduan langsung — dibalas operator via dashboard." })
+      .where(eq(tickets.id, ticket.id))
+      .run();
+    if (emergency) autoDispatchEmergency(app, ticket.id);
+    if (!emergency) {
+      hooks.push(() => {
+        void sendPushToRoles(app, ["piket", "pawas"], {
+          title: "SIGAP — aduan baru",
+          body: `${ticket.ticketNo} · ${ticket.title}`,
+          url: `/?ticket=${ticket.id}`,
+          tag: `ticket-${ticket.id}`
+        });
+      });
+    }
+  }
+
+  recordTicketMessage(app, {
+    ticketId: ticket.id,
+    direction: "in",
+    kind,
+    body,
+    mediaCount: input.mediaIds?.length ?? 0,
+    waMessageId: input.waMessageId
+  });
+
+  if (created && settings.operatorAutoAck) {
+    const ack = [
+      `Aduan Anda sudah kami terima. Nomor aduan: ${ticket.ticketNo}.`,
+      `Operator ${settings.unitName} akan membalas melalui WhatsApp ini.`,
+      "Untuk keadaan darurat yang mengancam nyawa, segera telepon 110."
+    ].join("\n");
+    replies.push(reply(input.chatJid, ack));
+    recordTicketMessage(app, { ticketId: ticket.id, direction: "out", kind: "auto", body: ack });
+  }
+
+  const current = app.db.select().from(tickets).where(eq(tickets.id, ticket.id)).get() ?? ticket;
+  hooks.push(() => {
+    app.bus.broadcast("ticket.updated", {
+      id: current.id,
+      ticketNo: current.ticketNo,
+      status: current.status,
+      priority: current.priority,
+      title: current.title,
+      regionId: current.regionId
+    });
+    app.bus.broadcast("ticket.message", { ticketId: current.id, ticketNo: current.ticketNo, direction: "in" });
+  });
+
+  return {
+    replies,
+    reason: created ? "operator_ticket_created" : "operator_message_appended",
+    afterCommit: () => {
+      for (const fn of hooks) fn();
+    }
+  };
 }
 
 function handleInboundCore(

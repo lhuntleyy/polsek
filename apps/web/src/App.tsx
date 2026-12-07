@@ -18,6 +18,7 @@ import { applyTheme, getInitialTheme, type Theme } from "./lib/theme";
 import { LoginPage } from "./components/LoginPage";
 import { ChangePasswordPage } from "./components/ChangePasswordPage";
 import { Shell, visibleViews, type View } from "./components/Shell";
+import { emitTicketMessage } from "./lib/messages";
 import { LiveBoard } from "./components/LiveBoard";
 import { AlarmBanner } from "./components/AlarmBanner";
 
@@ -281,6 +282,20 @@ export default function App() {
     source.addEventListener("hello", helloHandler);
     source.addEventListener("ticket.updated", handler);
     source.addEventListener("ticket.escalated", escalatedHandler as EventListener);
+    const messageHandler = (event: MessageEvent) => {
+      setSseConnected(true);
+      let data: { ticketId?: string; ticketNo?: string; direction?: "in" | "out" | "read" } = {};
+      try {
+        data = JSON.parse(event.data) as typeof data;
+      } catch {
+        // payload tidak valid — tetap segarkan
+      }
+      emitTicketMessage(data);
+      if (data.direction === "in" && data.ticketId !== selectedRef.current) {
+        showToast({ title: "Pesan baru dari pelapor", message: data.ticketNo ?? "Aduan WhatsApp", type: "info" });
+      }
+    };
+    source.addEventListener("ticket.message", messageHandler as EventListener);
     const openCheck = window.setTimeout(() => {
       if (source.readyState === EventSource.OPEN) setSseConnected(true);
     }, 800);
@@ -289,6 +304,7 @@ export default function App() {
       source.removeEventListener("hello", helloHandler);
       source.removeEventListener("ticket.updated", handler);
       source.removeEventListener("ticket.escalated", escalatedHandler as EventListener);
+      source.removeEventListener("ticket.message", messageHandler as EventListener);
       source.close();
       setSseConnected(false);
     };

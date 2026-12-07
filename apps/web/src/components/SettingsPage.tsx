@@ -18,6 +18,7 @@ import {
   Sun,
   Trash2,
   TriangleAlert,
+  MessagesSquare,
   Wifi,
   WifiOff,
   X
@@ -26,6 +27,7 @@ import { api } from "../lib/api";
 import { passwordProblem } from "./ChangePasswordPage";
 import { GroupCategoryPicker, GroupModal, type GroupFormValue } from "./GroupModal";
 import { CrimeTypesCard } from "./CrimeTypesCard";
+import { ReplyTemplatesCard } from "./ReplyTemplatesCard";
 import { OfficerModal, type OfficerFormValue } from "./OfficerModal";
 import { MenuVisibilityCard, menuHiddenProblem } from "./MenuVisibilityCard";
 import { toWhatsAppGroupJid, toWhatsAppJid } from "../lib/wa";
@@ -847,6 +849,9 @@ export function SettingsPage({
         alarm_sound_required: settings.alarmSoundRequired,
         pii_masking: settings.piiMasking,
         emergency_spam_guard: Boolean(settings.emergencySpamGuard),
+        emergency_auto_forward: settings.emergencyAutoForward !== false,
+        operator_mode: Boolean(settings.operatorMode),
+        operator_auto_ack: settings.operatorAutoAck !== false,
         emergency_spam_block_days: Math.max(0, Math.min(365, Math.floor(Number(settings.emergencySpamBlockDays) || 0))),
         phone_view_roles: settings.phoneViewRoles ?? ["admin"],
         menu_hidden: settings.menuHidden ?? {}
@@ -1136,6 +1141,58 @@ export function SettingsPage({
               </label>
             </div>
           </section>
+
+          <section className="panel settings-card">
+            <header className="card-head">
+              <div>
+                <div className="eyebrow">ADUAN WHATSAPP</div>
+                <h3>Alur aduan masuk</h3>
+              </div>
+              <MessagesSquare size={18} className="muted" />
+            </header>
+            <label className="toggle-row">
+              <input
+                type="checkbox"
+                className="switch"
+                checked={settings.emergencyAutoForward !== false}
+                onChange={(event) => update("emergencyAutoForward", event.target.checked)}
+              />
+              <span>Darurat langsung diteruskan ke grup (tanpa ACC piket)</span>
+            </label>
+            <p className="fine-print flow-hint">
+              {settings.emergencyAutoForward !== false
+                ? "Aktif: aduan darurat otomatis diterima sistem dan langsung dikirim ke grup."
+                : "Mati: aduan darurat tetap P1 (alarm & eskalasi Pawas/Kapolsek jalan), tapi baru dikirim ke grup setelah piket menekan Terima."}
+            </p>
+            <label className="toggle-row">
+              <input
+                type="checkbox"
+                className="switch"
+                checked={Boolean(settings.operatorMode)}
+                onChange={(event) => update("operatorMode", event.target.checked)}
+              />
+              <span>Mode aduan langsung (dibalas operator lewat sistem)</span>
+            </label>
+            <p className="fine-print flow-hint">
+              {settings.operatorMode
+                ? "Aktif: bot tidak bertanya-jawab. Setiap pesan warga langsung menjadi aduan (pesan lanjutan menyambung ke aduan yang masih terbuka), lalu operator membalas dari detail aduan memakai template balasan."
+                : "Mati: bot memandu pelapor tanya-jawab (jenis, keterangan, lokasi, foto) seperti biasa."}
+            </p>
+            {settings.operatorMode ? (
+              <label className="toggle-row is-nested">
+                <input
+                  type="checkbox"
+                  className="switch"
+                  checked={settings.operatorAutoAck !== false}
+                  onChange={(event) => update("operatorAutoAck", event.target.checked)}
+                />
+                <span>Kirim balasan otomatis &quot;aduan diterima + nomor aduan&quot; untuk aduan baru</span>
+              </label>
+            ) : null}
+            <small className="fine-print">Klik Simpan pengaturan agar perubahan berlaku.</small>
+          </section>
+
+          <ReplyTemplatesCard onToast={onToast} />
 
           <section className="panel settings-card">
             <header className="card-head">

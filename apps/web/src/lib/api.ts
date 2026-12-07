@@ -17,6 +17,8 @@ import type {
   MapMode,
   MapStats,
   ActivityInput,
+  ReplyTemplate,
+  TicketMessage,
   ActivityPhoto,
   ActivityReport,
   WilayahDetail,
@@ -380,6 +382,30 @@ export const api = {
     }),
 
   analytics: () => request<AnalyticsSummary>("/api/analytics/summary"),
+
+  ticketMessages: (id: string) =>
+    request<{ items: TicketMessage[]; canReply: boolean; replyBlockedReason: string | null; operatorMode: boolean }>(
+      `/api/tickets/${encodeURIComponent(id)}/messages`
+    ),
+
+  sendTicketMessage: (id: string, body: string, templateId?: string) =>
+    request<{ id: string }>(`/api/tickets/${encodeURIComponent(id)}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ body, templateId })
+    }),
+
+  markTicketMessagesRead: (id: string) =>
+    request<{ ok: boolean; marked: number }>(`/api/tickets/${encodeURIComponent(id)}/messages/read`, {
+      method: "POST",
+      body: "{}"
+    }),
+
+  unreadTicketMessages: () => request<{ counts: Record<string, number> }>("/api/ticket-messages/unread"),
+
+  replyTemplates: () => request<{ items: ReplyTemplate[] }>("/api/reply-templates"),
+
+  saveReplyTemplates: (items: ReplyTemplate[]) =>
+    request<{ items: ReplyTemplate[] }>("/api/reply-templates", { method: "PUT", body: JSON.stringify({ items }) }),
 
   activities: (filters: { from?: string; to?: string; q?: string; mine?: boolean; limit?: number; offset?: number } = {}) =>
     request<{ items: ActivityReport[]; total: number; demoCount: number }>(

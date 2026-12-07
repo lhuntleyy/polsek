@@ -148,6 +148,12 @@ export interface UnitSettings {
   emergencySpamBlockDays: number;
   /** Role yang boleh melihat nomor telepon pelapor (admin selalu boleh). */
   phoneViewRoles: Role[];
+  /** Darurat langsung diteruskan ke grup tanpa ACC piket. */
+  emergencyAutoForward?: boolean;
+  /** Mode aduan langsung: bot tidak tanya-jawab, operator membalas lewat sistem. */
+  operatorMode?: boolean;
+  /** Balasan otomatis "aduan diterima" di mode aduan langsung. */
+  operatorAutoAck?: boolean;
   /** Role yang boleh membuka menu Laporan Kegiatan. */
   activityReportRoles?: Role[];
   /** Menu yang disembunyikan admin per role. */
@@ -547,4 +553,24 @@ export interface ActivityInput {
   tanggal: string;
   detail: string;
   photoIds: string[];
+}
+
+export interface TicketMessage {
+  id: string;
+  direction: "in" | "out";
+  kind: "text" | "media" | "location" | "auto";
+  body: string;
+  mediaCount: number;
+  officerName: string | null;
+  /** pending | sending | sent | failed (pesan keluar) */
+  delivery: string | null;
+  deliveryError: string | null;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export interface ReplyTemplate {
+  id: string;
+  title: string;
+  body: string;
 }

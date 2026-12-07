@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { TicketChat } from "./TicketChat";
 import {
   Check,
   Clock,
@@ -599,6 +600,12 @@ export function TicketDetail({
           <div className="detail-section-title">Deskripsi</div>
           <div className="description">{ticket.description ?? "Tidak ada deskripsi."}</div>
         </div>
+
+        {ticket.source === "wa" ? (
+          <div className="detail-section sec-chat">
+            <TicketChat ticket={ticket} />
+          </div>
+        ) : null}
 
         <div className="sec-duplicates">
           <DuplicatesPanel ticket={ticket} onOpenTicket={onOpenTicket} onMerged={onMerged} />

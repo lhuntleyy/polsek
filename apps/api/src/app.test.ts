@@ -4300,3 +4300,127 @@ describe("Laporan Kegiatan", () => {
     expect(app.sqlite.prepare("SELECT id FROM activity_photos WHERE id = ?").get(id)).toBeUndefined();
   });
 });
+
+describe("Mode aduan langsung & balasan operator", () => {
+  const settingsPatch = async (payload: Record<string, unknown>) => {
+    const admin = await loginCookie("admin", "Admin#12345");
+    const response = await app.inject({ method: "PATCH", url: "/api/settings", headers: { cookie: admin }, payload });
+    expect(response.statusCode).toBe(200);
+  };
+  const send = (sender: string, text: string, extra: { mediaIds?: string[]; location?: { lat: number; lng: number } } = {}) =>
+    app.inject({
+      method: "POST",
+      url: "/internal/wa/inbound",
+      headers: internalHeaders(),
+      payload: inbound(sender, extra.location ? "location" : "text", { text, ...extra })
+    });
+  const ticketsOf = (sender: string) =>
+    app.sqlite
+      .prepare(
+        `SELECT t.id, t.ticket_no, t.status, t.priority FROM tickets t JOIN reporters r ON r.id = t.reporter_id
+         WHERE r.wa_jid = ? ORDER BY t.created_at`
+      )
+      .all(sender) as Array<{ id: string; ticket_no: string; status: string; priority: string }>;
+  const outboxTo = (jid: string) =>
+    (app.sqlite.prepare("SELECT payload_json FROM outbound_messages WHERE target_jid = ? ORDER BY created_at, rowid").all(jid) as Array<{
+      payload_json: string;
+    }>).map((row) => (JSON.parse(row.payload_json) as { text?: string }).text ?? "");
+
+  afterAll(async () => {
+    await settingsPatch({ operator_mode: false, emergency_auto_forward: true, operator_auto_ack: true });
+  });
+
+  it("turns every message into an aduan thread and lets operators reply from the dashboard", async () => {
+    await settingsPatch({ operator_mode: true, operator_auto_ack: true });
+    const sender = "6281399990001@s.whatsapp.net";
+    expect((await send(sender, "Ada parkir liar menutup jalan di depan pasar")).statusCode).toBe(200);
+    expect((await send(sender, "Sudah sejak pagi pak")).statusCode).toBe(200);
+    const list = ticketsOf(sender);
+    expect(list).toHaveLength(1);
+    const ticket = list[0]!;
+    expect(ticket.status).toBe("baru");
+
+    const outbox = outboxTo(sender);
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0]).toContain(ticket.ticket_no);
+    expect(outbox[0]).not.toContain("Balas STATUS");
+
+    const piket = await loginCookie("piket", "Demo#12345");
+    const unread = await app.inject({ method: "GET", url: "/api/ticket-messages/unread", headers: { cookie: piket } });
+    expect(unread.json().counts[ticket.id]).toBe(2);
+
+    const thread = await app.inject({ method: "GET", url: `/api/tickets/${ticket.id}/messages`, headers: { cookie: piket } });
+    expect(thread.statusCode).toBe(200);
+    const body = thread.json() as { items: Array<{ direction: string; kind: string; body: string }>; canReply: boolean; operatorMode: boolean };
+    expect(body.canReply).toBe(true);
+    expect(body.operatorMode).toBe(true);
+    expect(body.items.map((item) => `${item.direction}:${item.kind}`)).toEqual(["in:text", "out:auto", "in:text"]);
+
+    const urc = await loginCookie("urc", "Demo#12345");
+    const denied = await app.inject({
+      method: "POST",
+      url: `/api/tickets/${ticket.id}/messages`,
+      headers: { cookie: urc },
+      payload: { body: "Coba balas" }
+    });
+    expect(denied.statusCode).toBe(403);
+
+    const sent = await app.inject({
+      method: "POST",
+      url: `/api/tickets/${ticket.id}/messages`,
+      headers: { cookie: piket },
+      payload: { body: "Petugas sedang menuju lokasi.", templateId: "otw" }
+    });
+    expect(sent.statusCode).toBe(201);
+    expect(outboxTo(sender).at(-1)).toBe("Petugas sedang menuju lokasi.");
+    const after = await app.inject({ method: "GET", url: "/api/ticket-messages/unread", headers: { cookie: piket } });
+    expect(after.json().counts[ticket.id]).toBeUndefined();
+
+    // Balasan pelapor berikutnya menyambung ke aduan yang sama, tanpa balasan otomatis.
+    await send(sender, "Terima kasih pak");
+    expect(ticketsOf(sender)).toHaveLength(1);
+    expect(outboxTo(sender)).toHaveLength(2);
+
+    // Aduan ditutup → pesan berikutnya membuat aduan baru.
+    app.sqlite.prepare("UPDATE tickets SET status = 'selesai' WHERE id = ?").run(ticket.id);
+    await send(sender, "Ada aduan lain, lampu jalan mati");
+    expect(ticketsOf(sender)).toHaveLength(2);
+  });
+
+  it("respects the emergency auto-forward toggle", async () => {
+    await settingsPatch({ operator_mode: true, emergency_auto_forward: false });
+    const offSender = "6281399990002@s.whatsapp.net";
+    await send(offSender, "Tolong ada begal di jalan raya, korban luka");
+    const off = ticketsOf(offSender)[0]!;
+    expect(off.priority).toBe("P1");
+    expect(off.status).toBe("baru");
+
+    await settingsPatch({ emergency_auto_forward: true });
+    const onSender = "6281399990003@s.whatsapp.net";
+    await send(onSender, "Tolong ada begal di jalan raya, korban luka");
+    const on = ticketsOf(onSender)[0]!;
+    expect(on.priority).toBe("P1");
+    expect(on.status).toBe("diterima");
+  });
+
+  it("lets admin/pawas manage reply templates", async () => {
+    const piket = await loginCookie("piket", "Demo#12345");
+    const pawas = await loginCookie("pawas", "Demo#12345");
+    const defaults = await app.inject({ method: "GET", url: "/api/reply-templates", headers: { cookie: piket } });
+    expect(defaults.json().items.length).toBeGreaterThanOrEqual(5);
+    const items = [{ id: "uji", title: "Template uji", body: "Halo {nama}, aduan {tiket} kami terima." }];
+    expect(
+      (await app.inject({ method: "PUT", url: "/api/reply-templates", headers: { cookie: piket }, payload: { items } })).statusCode
+    ).toBe(403);
+    const saved = await app.inject({ method: "PUT", url: "/api/reply-templates", headers: { cookie: pawas }, payload: { items } });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().items).toEqual(items);
+    const duplicate = await app.inject({
+      method: "PUT",
+      url: "/api/reply-templates",
+      headers: { cookie: pawas },
+      payload: { items: [...items, items[0]] }
+    });
+    expect(duplicate.statusCode).toBe(400);
+  });
+});

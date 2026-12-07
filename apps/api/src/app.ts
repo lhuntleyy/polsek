@@ -30,6 +30,7 @@ import { registerPushRoutes } from "./routes/push.js";
 import { registerMapStatsRoutes } from "./routes/map-stats.js";
 import { registerWilayahRoutes } from "./routes/wilayah.js";
 import { registerActivityRoutes } from "./routes/activities.js";
+import { registerTicketMessageRoutes } from "./routes/ticket-messages.js";
 import { sweepStagedActivityPhotos } from "./lib/activity.js";
 import { runWilayahAutoSync } from "./lib/wilayah-sync.js";
 import { sweepMaintenance, sweepStagedMedia } from "./lib/media.js";
@@ -272,6 +273,7 @@ export async function buildApp(
   registerMapStatsRoutes(app);
   registerWilayahRoutes(app);
   registerActivityRoutes(app);
+  registerTicketMessageRoutes(app);
 
   try {
     sweepStagedMedia(app.db, config);

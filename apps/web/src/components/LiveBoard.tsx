@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { ArrowUpRight, Inbox, MapPin, PieChart, Plus, RefreshCw } from "lucide-react";
+import { ArrowUpRight, Inbox, MapPin, MessageCircle, PieChart, Plus, RefreshCw } from "lucide-react";
+import { useUnreadMessages } from "../lib/messages";
 import { api } from "../lib/api";
 import type {
   AnalyticsSummary,
@@ -67,6 +68,7 @@ export function LiveBoard({
   onCreateManual,
   onMerged
 }: LiveBoardProps) {
+  const unread = useUnreadMessages();
   const canCreateManual = ["piket", "pawas", "admin"].includes(userRole);
   const [manualOpen, setManualOpen] = useState(false);
   const [creatingManual, setCreatingManual] = useState(false);
@@ -294,6 +296,11 @@ export function LiveBoard({
                         <i />
                         {status.label}
                       </span>
+                      {unread[ticket.id] ? (
+                        <span className="row-unread" title={`${unread[ticket.id]} pesan baru dari pelapor`}>
+                          <MessageCircle size={11} /> {unread[ticket.id]}
+                        </span>
+                      ) : null}
                       <span className="row-time">{timeAgo(ticket.createdAt).replace(" lalu", "")}</span>
                     </div>
                     <div className="row-title">{ticket.title}</div>

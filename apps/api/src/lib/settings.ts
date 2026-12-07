@@ -23,6 +23,12 @@ export interface UnitSettings {
   piiMasking: boolean;
   /** Deteksi spam laporan darurat + blokir otomatis. */
   emergencySpamGuard: boolean;
+  /** Aduan darurat langsung diterima sistem & diteruskan ke grup (tanpa ACC piket). */
+  emergencyAutoForward: boolean;
+  /** Mode aduan langsung: bot tidak tanya-jawab; semua pesan masuk jadi aduan dan dibalas operator. */
+  operatorMode: boolean;
+  /** Dalam mode aduan langsung: kirim balasan otomatis "aduan diterima" untuk aduan baru. */
+  operatorAutoAck: boolean;
   /** Lama blokir otomatis (hari); 0 = sampai dibuka admin. */
   emergencySpamBlockDays: number;
   /** Role yang boleh melihat nomor telepon pelapor (admin selalu boleh). */
@@ -51,6 +57,9 @@ export function defaultsFromConfig(config: AppConfig): UnitSettings {
     alarmSoundRequired: true,
     piiMasking: true,
     emergencySpamGuard: false,
+    emergencyAutoForward: true,
+    operatorMode: false,
+    operatorAutoAck: true,
     emergencySpamBlockDays: 7,
     phoneViewRoles: ["admin", "kapolsek", "pawas", "piket", "urc"],
     activityReportRoles: [...ROLES],
@@ -84,6 +93,9 @@ export function readSettings(db: Db, config: AppConfig): UnitSettings {
     else if (key === "alarm_sound_required") result.alarmSoundRequired = row.value === "true";
     else if (key === "pii_masking") result.piiMasking = row.value === "true";
     else if (key === "emergency_spam_guard") result.emergencySpamGuard = row.value === "true";
+    else if (key === "emergency_auto_forward") result.emergencyAutoForward = row.value !== "false";
+    else if (key === "operator_mode") result.operatorMode = row.value === "true";
+    else if (key === "operator_auto_ack") result.operatorAutoAck = row.value !== "false";
     else if (key === "phone_view_roles") result.phoneViewRoles = sanitizePhoneRoles(row.value);
     else if (key === "activity_report_roles") result.activityReportRoles = sanitizePhoneRoles(row.value);
     else if (key === "emergency_spam_block_days") {
