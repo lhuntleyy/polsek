@@ -204,9 +204,9 @@ export function canAccessActivityReports(settings: UnitSettings, role: string): 
   return role === "admin" || settings.activityReportRoles.includes(role as Role);
 }
 
-/** Menu tersembunyi untuk role ini: pengaturan admin + batas akses Laporan Kegiatan. */
-export function hiddenMenusFor(settings: UnitSettings, role: string): MenuId[] {
-  const hidden = [...(settings.menuHidden[role as Role] ?? [])];
+/** Menu tersembunyi untuk jenis user ini: pengaturan admin + batas akses Laporan Kegiatan. */
+export function hiddenMenusFor(settings: UnitSettings, role: string, userTypeId: string = role): MenuId[] {
+  const hidden = [...(settings.menuHidden[userTypeId] ?? [])];
   if (!canAccessActivityReports(settings, role) && !hidden.includes("kegiatan")) hidden.push("kegiatan");
   return hidden;
 }

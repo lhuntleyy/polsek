@@ -21,6 +21,7 @@ import {
 } from "../lib/crypto.js";
 import { AppError, badRequest, unauthorized } from "../lib/errors.js";
 import { readSettings, canViewReporterPhone, hiddenMenusFor } from "../lib/settings.js";
+import { userTypeName } from "../lib/user-types.js";
 
 /** Gagal berturut-turut sebelum akun dikunci sementara. */
 export const MAX_FAILED_LOGINS = 10;
@@ -31,6 +32,7 @@ function publicUser(officer: {
   username: string | null;
   name: string;
   role: string;
+  userTypeId?: string | null;
   unitId: string;
   regionId: string | null;
   totpEnabled: boolean;
@@ -41,6 +43,7 @@ function publicUser(officer: {
     username: officer.username,
     name: officer.name,
     role: officer.role,
+    userTypeId: officer.userTypeId ?? officer.role,
     unitId: officer.unitId,
     regionId: officer.regionId,
     totpEnabled: officer.totpEnabled,
@@ -219,9 +222,9 @@ export function registerAuthRoutes(app: FastifyInstance): void {
       setSessionCookie(app, reply, token);
       const unit = readSettings(app.db, app.config);
       return {
-        user: publicUser(officer),
+        user: { ...publicUser(officer), userTypeName: userTypeName(app, officer.userTypeId ?? officer.role) },
         unit: { name: unit.unitName, code: unit.unitCode, timezone: unit.unitTimezone },
-        hiddenMenus: hiddenMenusFor(unit, officer.role),
+        hiddenMenus: hiddenMenusFor(unit, officer.role, officer.userTypeId ?? officer.role),
         canViewPhone: canViewReporterPhone(unit, officer.role),
         expiresAt
       };
@@ -259,8 +262,8 @@ export function registerAuthRoutes(app: FastifyInstance): void {
       .get();
     const unitSettings = readSettings(app.db, app.config);
     return {
-      user: { ...user, mustChangePassword: Boolean(row?.mustChangePassword) },
-      hiddenMenus: hiddenMenusFor(unitSettings, user.role),
+      user: { ...user, userTypeName: userTypeName(app, user.userTypeId), mustChangePassword: Boolean(row?.mustChangePassword) },
+      hiddenMenus: hiddenMenusFor(unitSettings, user.role, user.userTypeId),
       canViewPhone: canViewReporterPhone(unitSettings, user.role)
     };
   });

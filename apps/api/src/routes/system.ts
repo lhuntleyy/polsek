@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { and, desc, eq, isNull, lt, or, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
+import type { Role } from "@sigap/core";
 import { z } from "zod";
 import {
   officerCreateSchema,
@@ -31,6 +32,7 @@ import { badRequest, notFound } from "../lib/errors.js";
 import { runDailyDigest } from "../lib/digest.js";
 import type { GatewayCommand } from "../lib/gateway-state.js";
 import { readSettings } from "../lib/settings.js";
+import { getUserType, listUserTypes } from "../lib/user-types.js";
 import { GROUP_CATEGORY_VALUES, parseGroupCategories } from "../lib/group-routing.js";
 
 /** Jenis aduan per grup; "*" (semua jenis) tidak digabung dengan jenis lain. */
@@ -92,6 +94,23 @@ function safeDbSize(path: string): number | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Tentukan role (hak akses dasar) & jenis user petugas. Utamakan jenis user;
+ * input lama yang hanya mengirim role dipetakan ke jenis bawaan ber-ID sama.
+ */
+function resolveOfficerType(
+  app: FastifyInstance,
+  userTypeId: string | undefined,
+  role: Role | undefined
+): { role: Role; userTypeId: string | null } | null {
+  if (userTypeId) {
+    const type = getUserType(app, userTypeId);
+    return type ? { role: type.base_role, userTypeId: type.id } : null;
+  }
+  if (role) return { role, userTypeId: getUserType(app, role) ? role : null };
+  return null;
 }
 
 export function registerSystemRoutes(app: FastifyInstance): void {
@@ -395,6 +414,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
           name: officers.name,
           rank: officers.rank,
           role: officers.role,
+          userTypeId: officers.userTypeId,
           regionId: officers.regionId,
           waJid: officers.waJid,
           active: officers.active
@@ -402,7 +422,13 @@ export function registerSystemRoutes(app: FastifyInstance): void {
         .from(officers)
         .where(eq(officers.unitId, DEFAULT_UNIT_ID))
         .all();
-      return { items: rows };
+      const typeNames = new Map(listUserTypes(app).map((type) => [type.id, type.name]));
+      return {
+        items: rows.map((row) => {
+          const userTypeId = row.userTypeId ?? row.role;
+          return { ...row, userTypeId, userTypeName: typeNames.get(userTypeId) ?? null };
+        })
+      };
     }
   );
 
@@ -412,7 +438,10 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     async (request) => {
       const user = request.user;
       if (!user) throw notFound("Sesi tidak ditemukan");
-      const input = officerCreateSchema.parse(request.body);
+      const parsed = officerCreateSchema.parse(request.body);
+      const resolved = resolveOfficerType(app, parsed.userTypeId, parsed.role);
+      if (!resolved) throw badRequest("Pilih jenis user petugas.");
+      const input = { ...parsed, role: resolved.role };
       const existing = app.db
         .select()
         .from(officers)
@@ -451,6 +480,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
           name: input.name,
           rank: input.rank ?? null,
           role: input.role,
+          userTypeId: resolved.userTypeId,
           phone: input.phone ?? null,
           waJid: input.waJid ?? null,
           regionId: input.regionId ?? null,
@@ -467,7 +497,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
         action: "officer.create",
         entity: "officer",
         entityId: id,
-        meta: { username: input.username, role: input.role },
+        meta: { username: input.username, role: input.role, userTypeId: resolved.userTypeId },
         ip: request.ip,
         userAgent: request.headers["user-agent"] ?? null
       });
@@ -483,7 +513,15 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       const user = request.user;
       if (!user) throw notFound("Sesi tidak ditemukan");
       const { id } = request.params as { id: string };
-      const input = officerUpdateSchema.parse(request.body);
+      const parsed = officerUpdateSchema.parse(request.body);
+      const resolvedType =
+        parsed.userTypeId !== undefined || parsed.role !== undefined
+          ? resolveOfficerType(app, parsed.userTypeId, parsed.role)
+          : null;
+      if ((parsed.userTypeId !== undefined || parsed.role !== undefined) && !resolvedType) {
+        throw badRequest("Jenis user tidak ditemukan.");
+      }
+      const input = { ...parsed, role: resolvedType?.role ?? parsed.role };
       const existing = app.db.select().from(officers).where(eq(officers.id, id)).get();
       if (!existing || existing.unitId !== DEFAULT_UNIT_ID) {
         throw notFound("Petugas tidak ditemukan");
@@ -536,6 +574,7 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       if (input.name !== undefined) patch.name = input.name;
       if (input.rank !== undefined) patch.rank = input.rank;
       if (input.role !== undefined) patch.role = input.role;
+      if (resolvedType) patch.userTypeId = resolvedType.userTypeId;
       if (input.regionId !== undefined) patch.regionId = input.regionId;
       if (input.phone !== undefined) patch.phone = input.phone;
       if (input.waJid !== undefined) {

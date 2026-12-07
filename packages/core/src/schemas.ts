@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { REJECT_REASONS } from "./constants.js";
 import { CATEGORIES, PRIORITIES, ROLES, TICKET_STATUSES } from "./types.js";
-import { MENU_IDS, visibleMenusFor } from "./menu.js";
+import { MENU_IDS, USER_TYPE_ID_PATTERN } from "./menu.js";
 import {
   isValidPhone,
   isWhatsAppGroupJid,
@@ -141,19 +141,13 @@ export const settingsPatchSchema = z
     phone_view_roles: z.array(z.enum(ROLES)).max(ROLES.length).optional(),
     activity_report_roles: z.array(z.enum(ROLES)).max(ROLES.length).optional(),
     menu_hidden: z
-      .partialRecord(z.enum(ROLES), z.array(z.enum(MENU_IDS)).max(MENU_IDS.length))
+      .record(z.string().regex(USER_TYPE_ID_PATTERN), z.array(z.enum(MENU_IDS)).max(MENU_IDS.length))
       .optional()
   })
   .strict()
   .refine(
     (value) => !value.menu_hidden?.admin?.includes("system"),
     { message: "Menu Sistem tidak boleh disembunyikan dari admin", path: ["menu_hidden", "admin"] }
-  )
-  .refine(
-    (value) =>
-      !value.menu_hidden ||
-      ROLES.every((role) => visibleMenusFor(role, value.menu_hidden ?? {}).length > 0),
-    { message: "Setiap role harus punya minimal satu menu yang tampil", path: ["menu_hidden"] }
   )
   .refine(
     (value) =>
@@ -187,7 +181,9 @@ export const officerCreateSchema = z.object({
   username: z.string().trim().min(3).max(64),
   name: z.string().trim().min(3).max(160),
   rank: z.string().trim().max(40).optional(),
-  role: z.enum(ROLES),
+  role: z.enum(ROLES).optional(),
+  /** Jenis user (dinamis); hak akses mengikuti hak akses dasar jenis user ini. */
+  userTypeId: z.string().regex(USER_TYPE_ID_PATTERN).optional(),
   regionId: z.string().min(1).nullable().optional(),
   phone: z.string().trim().max(30).optional(),
   waJid: z
@@ -208,6 +204,7 @@ export const officerUpdateSchema = z
     name: z.string().trim().min(3).max(160).optional(),
     rank: z.string().trim().max(40).nullable().optional(),
     role: z.enum(ROLES).optional(),
+    userTypeId: z.string().regex(USER_TYPE_ID_PATTERN).optional(),
     regionId: z.string().min(1).nullable().optional(),
     phone: z.string().trim().max(30).nullable().optional(),
     waJid: z.string().trim().max(160).nullable().optional(),

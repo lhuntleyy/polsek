@@ -17,6 +17,8 @@ import type {
   MapMode,
   MapStats,
   ActivityInput,
+  Role,
+  UserType,
   ReplyTemplate,
   TicketMessage,
   ActivityPhoto,
@@ -359,7 +361,8 @@ export const api = {
   createOfficer: (payload: {
     username: string;
     name: string;
-    role: string;
+    role?: string;
+    userTypeId?: string;
     password: string;
     rank?: string;
     regionId?: string | null;
@@ -563,6 +566,17 @@ export const api = {
       waJid: string | null;
       active: boolean;
     }> }>("/api/officers"),
+
+  userTypes: () => request<{ items: UserType[] }>("/api/user-types"),
+
+  createUserType: (payload: { name: string; baseRole: Role; copyMenuFrom?: string }) =>
+    request<{ item: UserType }>("/api/user-types", { method: "POST", body: JSON.stringify(payload) }),
+
+  updateUserType: (id: string, patch: { name?: string; baseRole?: Role }) =>
+    request<{ item: UserType }>(`/api/user-types/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
+
+  deleteUserType: (id: string) =>
+    request<{ ok: boolean }>(`/api/user-types/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   updateOfficer: (id: string, patch: Record<string, unknown>) =>
     request<{ ok: boolean }>(`/api/officers/${encodeURIComponent(id)}`, {

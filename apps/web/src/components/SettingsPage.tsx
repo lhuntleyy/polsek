@@ -34,6 +34,7 @@ import { toWhatsAppGroupJid, toWhatsAppJid } from "../lib/wa";
 import type { Theme } from "../lib/theme";
 import type {
   Officer,
+  UserType,
   Region,
   Role,
   SystemStatus,
@@ -154,7 +155,7 @@ function OfficerRow({
         <div className="officer-info">
           <b>{officer.name}</b>
           <span>
-            {officer.role}
+            {officer.userTypeName ?? officer.role}
             {officer.rank ? ` · ${officer.rank}` : ""}
             {regionName ? ` · ${regionName}` : ""}
             {!officer.active ? " · NONAKTIF" : ""}
@@ -770,6 +771,18 @@ export function SettingsPage({
   const [regionJson, setRegionJson] = useState("");
   /** Widget petugas: null = tertutup, { officer: null } = tambah, { officer } = ubah. */
   const [officerModal, setOfficerModal] = useState<{ officer: Officer | null } | null>(null);
+  const [userTypes, setUserTypes] = useState<UserType[]>([]);
+  const reloadUserTypes = useCallback(async () => {
+    try {
+      const result = await api.userTypes();
+      setUserTypes(result.items);
+    } catch {
+      // daftar jenis user gagal dimuat — tabel menu kosong sementara
+    }
+  }, []);
+  useEffect(() => {
+    if (isAdmin) void reloadUserTypes();
+  }, [isAdmin, reloadUserTypes]);
   /** Widget grup: null = tertutup, { group: null } = tambah, { group } = ubah. */
   const [groupModal, setGroupModal] = useState<{ group: WaGroup | null } | null>(null);
 
@@ -825,7 +838,7 @@ export function SettingsPage({
 
   async function save() {
     if (!settings) return;
-    const menuProblem = menuHiddenProblem(settings.menuHidden ?? {});
+    const menuProblem = menuHiddenProblem(settings.menuHidden ?? {}, userTypes);
     if (menuProblem) {
       onToast({ title: "Pengaturan menu belum valid", message: menuProblem, type: "danger" });
       return;
@@ -956,7 +969,7 @@ export function SettingsPage({
       await api.updateOfficer(officer.id, {
         name: value.name,
         rank: value.rank || null,
-        role: value.role,
+        userTypeId: value.userTypeId,
         regionId: value.regionId || null,
         active: value.active,
         waJid: value.waJid || null
@@ -965,7 +978,7 @@ export function SettingsPage({
       await api.createOfficer({
         username: value.username,
         name: value.name,
-        role: value.role,
+        userTypeId: value.userTypeId,
         password: value.password,
         rank: value.rank || undefined,
         waJid: value.waJid || undefined,
@@ -975,7 +988,7 @@ export function SettingsPage({
     await reloadOfficers();
     onToast({
       title: officer ? "Petugas diperbarui" : "Petugas ditambahkan",
-      message: `${value.name} · ${value.role}`,
+      message: `${value.name} · ${userTypes.find((type) => type.id === value.userTypeId)?.name ?? value.role}`,
       type: "success"
     });
   }
@@ -1078,7 +1091,13 @@ export function SettingsPage({
           </div>
           <MenuVisibilityCard
             value={settings.menuHidden ?? {}}
+            types={userTypes}
             onChange={(next) => update("menuHidden", next)}
+            onTypesChanged={() => {
+              void reloadUserTypes();
+              void reloadOfficers();
+            }}
+            onToast={onToast}
           />
           <CrimeTypesCard onToast={onToast} />
           <section className="panel settings-card">
@@ -1330,6 +1349,7 @@ export function SettingsPage({
                 officer={officerModal.officer}
                 regions={regions}
                 groups={groups}
+                userTypes={userTypes}
                 onClose={() => setOfficerModal(null)}
                 onSubmit={(value) => submitOfficer(officerModal.officer, value)}
               />

@@ -4424,3 +4424,125 @@ describe("Mode aduan langsung & balasan operator", () => {
     expect(duplicate.statusCode).toBe(400);
   });
 });
+
+describe("Jenis user dinamis", () => {
+  it("adds a user type with its own base role and menu visibility, and guards deletion", async () => {
+    const admin = await loginCookie("admin", "Admin#12345");
+    const piket = await loginCookie("piket", "Demo#12345");
+    expect(
+      (await app.inject({ method: "POST", url: "/api/user-types", headers: { cookie: piket }, payload: { name: "X", baseRole: "piket" } }))
+        .statusCode
+    ).toBe(403);
+
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/user-types",
+      headers: { cookie: admin },
+      payload: { name: "Kanit Reskrim", baseRole: "pawas" }
+    });
+    expect(created.statusCode).toBe(201);
+    const type = created.json().item as { id: string; baseRole: string; isSystem: boolean };
+    expect(type).toMatchObject({ id: "kanit-reskrim", baseRole: "pawas", isSystem: false });
+    const duplicate = await app.inject({
+      method: "POST",
+      url: "/api/user-types",
+      headers: { cookie: admin },
+      payload: { name: "kanit reskrim", baseRole: "piket" }
+    });
+    expect(duplicate.statusCode).toBe(400);
+
+    const officer = await app.inject({
+      method: "POST",
+      url: "/api/officers",
+      headers: { cookie: admin },
+      payload: { username: "kanit1", name: "Iptu Kanit Uji", userTypeId: type.id, password: "Kanit#123456" }
+    });
+    expect(officer.statusCode).toBe(200);
+    const officerId = officer.json().id as string;
+    const row = app.sqlite.prepare("SELECT role, user_type_id FROM officers WHERE id = ?").get(officerId) as { role: string; user_type_id: string };
+    expect(row).toEqual({ role: "pawas", user_type_id: "kanit-reskrim" });
+
+    // Menu disembunyikan khusus jenis ini, tidak memengaruhi Pawas bawaan.
+    const hide = await app.inject({
+      method: "PATCH",
+      url: "/api/settings",
+      headers: { cookie: admin },
+      payload: { menu_hidden: { "kanit-reskrim": ["map", "analytics"] } }
+    });
+    expect(hide.statusCode).toBe(200);
+    app.sqlite.prepare("UPDATE officers SET must_change_password = 0 WHERE id = ?").run(officerId);
+    const login = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username: "kanit1", password: "Kanit#123456" } });
+    expect(login.statusCode).toBe(200);
+    expect(login.json().user).toMatchObject({ role: "pawas", userTypeId: "kanit-reskrim", userTypeName: "Kanit Reskrim" });
+    expect(login.json().hiddenMenus).toEqual(expect.arrayContaining(["map", "analytics"]));
+    const pawasLogin = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username: "pawas", password: "Demo#12345" } });
+    expect(pawasLogin.json().hiddenMenus).not.toContain("map");
+
+    const allHidden = await app.inject({
+      method: "PATCH",
+      url: "/api/settings",
+      headers: { cookie: admin },
+      payload: {
+        menu_hidden: {
+          "kanit-reskrim": ["live", "reports", "lp", "kegiatan", "map", "wilayah", "analytics", "data", "handover", "system", "guide"]
+        }
+      }
+    });
+    expect(allHidden.statusCode).toBe(400);
+
+    // Ganti hak akses dasar → role petugas ikut berubah.
+    const changed = await app.inject({
+      method: "PATCH",
+      url: `/api/user-types/${type.id}`,
+      headers: { cookie: admin },
+      payload: { baseRole: "piket" }
+    });
+    expect(changed.statusCode).toBe(200);
+    expect((app.sqlite.prepare("SELECT role FROM officers WHERE id = ?").get(officerId) as { role: string }).role).toBe("piket");
+
+    const blocked = await app.inject({ method: "DELETE", url: `/api/user-types/${type.id}`, headers: { cookie: admin } });
+    expect(blocked.statusCode).toBe(400);
+    expect(
+      (await app.inject({ method: "DELETE", url: "/api/user-types/admin", headers: { cookie: admin } })).statusCode
+    ).toBe(400);
+
+    await app.inject({ method: "PATCH", url: `/api/officers/${officerId}`, headers: { cookie: admin }, payload: { userTypeId: "piket" } });
+    const removed = await app.inject({ method: "DELETE", url: `/api/user-types/${type.id}`, headers: { cookie: admin } });
+    expect(removed.statusCode).toBe(200);
+    const settings = await app.inject({ method: "GET", url: "/api/settings", headers: { cookie: admin } });
+    expect(settings.json().settings.menuHidden["kanit-reskrim"]).toBeUndefined();
+    await app.inject({ method: "PATCH", url: "/api/settings", headers: { cookie: admin }, payload: { menu_hidden: {} } });
+  });
+});
+
+describe("Laporan Kegiatan — jam mulai/selesai", () => {
+  it("stores the activity time range and validates the format", async () => {
+    const piket = await loginCookie("piket", "Demo#12345");
+    const bad = await app.inject({
+      method: "POST",
+      url: "/api/activities",
+      headers: { cookie: piket },
+      payload: { kegiatan: "Patroli jam uji", lokasi: "Lokasi uji", tanggal: "2026-12-03", jamMulai: "25:00", jamSelesai: "02:00" }
+    });
+    expect(bad.statusCode).toBe(400);
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/activities",
+      headers: { cookie: piket },
+      payload: { kegiatan: "Patroli jam uji", lokasi: "Lokasi uji", tanggal: "2026-12-03", jamMulai: "22:00", jamSelesai: "02:00" }
+    });
+    expect(created.statusCode).toBe(201);
+    const item = created.json().item as { id: string; jamMulai: string; jamSelesai: string };
+    expect(item).toMatchObject({ jamMulai: "22:00", jamSelesai: "02:00" });
+    const edited = await app.inject({
+      method: "PUT",
+      url: `/api/activities/${item.id}`,
+      headers: { cookie: piket },
+      payload: { kegiatan: "Patroli jam uji", lokasi: "Lokasi uji", tanggal: "2026-12-03", jamMulai: "08:00", jamSelesai: "10:30" }
+    });
+    expect(edited.json().item).toMatchObject({ jamMulai: "08:00", jamSelesai: "10:30" });
+    const pdf = await app.inject({ method: "GET", url: `/api/activities/${item.id}/pdf`, headers: { cookie: piket } });
+    expect(pdf.statusCode).toBe(200);
+    await app.inject({ method: "DELETE", url: `/api/activities/${item.id}`, headers: { cookie: piket } });
+  });
+});

@@ -863,7 +863,7 @@ export default function App() {
             onTotpEnabled={() =>
               setUser((previous) => (previous ? { ...previous, totpEnabled: true } : previous))
             }
-            onMenuSaved={(menuHidden) => setHiddenMenus(menuHidden[user.role] ?? [])}
+            onMenuSaved={(menuHidden) => setHiddenMenus(menuHidden[user.userTypeId ?? user.role] ?? [])}
           />
         ) : null}
 

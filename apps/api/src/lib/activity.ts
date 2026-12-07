@@ -31,6 +31,8 @@ export interface ActivityReportRow {
   kegiatan: string;
   lokasi: string;
   tanggal: string;
+  jam_mulai: string | null;
+  jam_selesai: string | null;
   detail: string;
   is_demo: number;
   created_by: string | null;
@@ -150,9 +152,18 @@ export function sweepStagedActivityPhotos(app: FastifyInstance, now = Date.now()
 
 // ------------------------------------------------------------------ data demo
 
-const DEMO_ITEMS: Array<{ kegiatan: string; lokasi: string; detail: string; daysAgo: number; photos: number; hue: number }> = [
+const DEMO_ITEMS: Array<{
+  kegiatan: string;
+  lokasi: string;
+  detail: string;
+  daysAgo: number;
+  photos: number;
+  hue: number;
+  jam?: [string, string];
+}> = [
   {
     kegiatan: "Patroli dialogis malam hari",
+    jam: ["21:00", "23:30"],
     lokasi: "Pos Kamling Kp. Melayu Barat, Teluknaga",
     detail:
       "Melaksanakan patroli dialogis bersama warga di pos kamling. Menyampaikan himbauan kamtibmas terkait pencurian kendaraan bermotor dan pentingnya ronda malam. Situasi aman dan kondusif.",
@@ -162,6 +173,7 @@ const DEMO_ITEMS: Array<{ kegiatan: string; lokasi: string; detail: string; days
   },
   {
     kegiatan: "Pengaturan lalu lintas pagi",
+    jam: ["06:30", "08:00"],
     lokasi: "Simpang Jl. Raya Teluknaga",
     detail:
       "Melaksanakan pengaturan lalu lintas pada jam berangkat sekolah dan kerja untuk mengurai kepadatan di persimpangan. Arus lalu lintas ramai lancar.",
@@ -171,6 +183,7 @@ const DEMO_ITEMS: Array<{ kegiatan: string; lokasi: string; detail: string; days
   },
   {
     kegiatan: "Sambang Bhabinkamtibmas ke kantor desa",
+    jam: ["09:00", "11:00"],
     lokasi: "Kantor Desa Lemo",
     detail:
       "Silaturahmi dengan perangkat desa membahas persiapan pengamanan kegiatan warga akhir pekan serta pendataan titik rawan banjir.",
@@ -180,6 +193,7 @@ const DEMO_ITEMS: Array<{ kegiatan: string; lokasi: string; detail: string; days
   },
   {
     kegiatan: "Penyuluhan bahaya narkoba",
+    jam: ["08:00", "10:30"],
     lokasi: "Aula sekolah menengah, Teluknaga",
     detail:
       "Memberikan penyuluhan kepada pelajar tentang bahaya narkoba dan kenakalan remaja, dilanjutkan sesi tanya jawab. Diikuti sekitar 120 siswa.",
@@ -189,6 +203,7 @@ const DEMO_ITEMS: Array<{ kegiatan: string; lokasi: string; detail: string; days
   },
   {
     kegiatan: "Pengamanan ibadah Minggu",
+    jam: ["07:00", "10:00"],
     lokasi: "Rumah ibadah di Desa Kp. Melayu Timur",
     detail: "Melaksanakan pengamanan dan pengaturan parkir kendaraan jemaat selama ibadah berlangsung. Kegiatan berjalan aman dan tertib.",
     daysAgo: 6,
@@ -197,6 +212,7 @@ const DEMO_ITEMS: Array<{ kegiatan: string; lokasi: string; detail: string; days
   },
   {
     kegiatan: "Jumat Curhat bersama warga",
+    jam: ["13:30", "15:30"],
     lokasi: "Balai warga Desa Babakan Asem",
     detail:
       "Menampung keluhan warga terkait balap liar dan parkir liar di sekitar pasar. Disepakati patroli rutin pada malam akhir pekan.",
@@ -206,6 +222,7 @@ const DEMO_ITEMS: Array<{ kegiatan: string; lokasi: string; detail: string; days
   },
   {
     kegiatan: "Patroli pantai dan kawasan wisata",
+    jam: ["15:00", "17:30"],
     lokasi: "Kawasan wisata Tanjung Pasir",
     detail: "Patroli di kawasan wisata pantai, menghimbau pengunjung menjaga barang bawaan dan tidak berenang di area berbahaya.",
     daysAgo: 13,
@@ -214,6 +231,7 @@ const DEMO_ITEMS: Array<{ kegiatan: string; lokasi: string; detail: string; days
   },
   {
     kegiatan: "Pengamanan unjuk rasa damai",
+    jam: ["10:00", "13:00"],
     lokasi: "Depan kantor kecamatan",
     detail: "Mengamankan penyampaian aspirasi warga. Massa membubarkan diri dengan tertib setelah diterima perwakilan kecamatan.",
     daysAgo: 18,
@@ -222,6 +240,7 @@ const DEMO_ITEMS: Array<{ kegiatan: string; lokasi: string; detail: string; days
   },
   {
     kegiatan: "Bakti sosial pembagian sembako",
+    jam: ["08:30", "12:00"],
     lokasi: "Desa Muara",
     detail: "Membagikan paket sembako kepada warga kurang mampu dan nelayan terdampak cuaca buruk bekerja sama dengan pemerintah desa.",
     daysAgo: 27,
@@ -230,6 +249,7 @@ const DEMO_ITEMS: Array<{ kegiatan: string; lokasi: string; detail: string; days
   },
   {
     kegiatan: "Sosialisasi penerimaan anggota Polri",
+    jam: ["09:00", "11:30"],
     lokasi: "Sekolah menengah atas, Teluknaga",
     detail: "Menyampaikan informasi persyaratan dan tahapan penerimaan anggota Polri serta menegaskan proses seleksi bersih tanpa pungutan.",
     daysAgo: 41,
@@ -238,6 +258,7 @@ const DEMO_ITEMS: Array<{ kegiatan: string; lokasi: string; detail: string; days
   },
   {
     kegiatan: "Patroli rawan banjir",
+    jam: ["19:00", "22:00"],
     lokasi: "Bantaran kali Desa Bojong Renged",
     detail: "Memantau ketinggian air dan menyiapkan jalur evakuasi bersama relawan desa. Ketinggian air normal.",
     daysAgo: 66,
@@ -246,6 +267,7 @@ const DEMO_ITEMS: Array<{ kegiatan: string; lokasi: string; detail: string; days
   },
   {
     kegiatan: "Pengamanan malam pergantian tahun",
+    jam: ["20:00", "02:00"],
     lokasi: "Jalan protokol Teluknaga",
     detail: "Pengamanan dan pengaturan arus lalu lintas malam pergantian tahun bersama unsur TNI dan Satpol PP. Situasi aman terkendali.",
     daysAgo: 340,
@@ -295,14 +317,28 @@ export async function enableActivityDemo(app: FastifyInstance, actorId: string, 
     .prepare("SELECT id FROM officers WHERE unit_id = ? AND active = 1 ORDER BY username")
     .all(DEFAULT_UNIT_ID) as Array<{ id: string }>;
   const insert = app.sqlite.prepare(
-    `INSERT INTO activity_reports (id, unit_id, kegiatan, lokasi, tanggal, detail, is_demo, created_by, updated_by, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
+    `INSERT INTO activity_reports (id, unit_id, kegiatan, lokasi, tanggal, jam_mulai, jam_selesai, detail, is_demo,
+       created_by, updated_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
   );
   for (const [index, item] of DEMO_ITEMS.entries()) {
     const id = randomUUID();
     const author = officers[index % Math.max(1, officers.length)]?.id ?? actorId;
     const createdAt = new Date(Date.now() - item.daysAgo * 86_400_000).toISOString();
-    insert.run(id, DEFAULT_UNIT_ID, item.kegiatan, item.lokasi, localDate(item.daysAgo, timeZone), item.detail, author, author, createdAt, createdAt);
+    insert.run(
+      id,
+      DEFAULT_UNIT_ID,
+      item.kegiatan,
+      item.lokasi,
+      localDate(item.daysAgo, timeZone),
+      item.jam?.[0] ?? null,
+      item.jam?.[1] ?? null,
+      item.detail,
+      author,
+      author,
+      createdAt,
+      createdAt
+    );
     await Promise.all(
       Array.from({ length: item.photos }, async (_, photo) =>
         storeActivityPhoto(app, await demoImage(item.kegiatan, item.hue, photo), author, { reportId: id, sortOrder: photo })

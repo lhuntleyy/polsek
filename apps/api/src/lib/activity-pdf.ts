@@ -41,6 +41,24 @@ const SHORT = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short",
 const LONG = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 
 /** "2026-12-07" → "Senin, 7 Desember 2026" (tanggal kalender, tanpa geser zona waktu). */
+const ZONE_LABEL: Record<string, string> = {
+  "Asia/Jakarta": "WIB",
+  "Asia/Pontianak": "WIB",
+  "Asia/Makassar": "WITA",
+  "Asia/Jayapura": "WIT"
+};
+
+/** "08:00" + "10:30" → "08.00 – 10.30 WIB" (melewati tengah malam diberi keterangan). */
+export function jamText(mulai: string | null, selesai: string | null, timeZone: string): string {
+  const zone = ZONE_LABEL[timeZone] ?? "";
+  const fmt = (value: string) => value.replace(":", ".");
+  if (!mulai && !selesai) return "-";
+  if (mulai && !selesai) return `${fmt(mulai)} ${zone} - selesai`.trim();
+  if (!mulai && selesai) return `s.d. ${fmt(selesai as string)} ${zone}`.trim();
+  const overnight = (selesai as string) < (mulai as string) ? " (hari berikutnya)" : "";
+  return `${fmt(mulai as string)} - ${fmt(selesai as string)} ${zone}${overnight}`.replace(/\s+/g, " ").trim();
+}
+
 export function hariTanggal(date: string): string {
   return DAY.format(new Date(`${date}T00:00:00Z`));
 }
@@ -245,6 +263,7 @@ export function buildActivityPdf(app: FastifyInstance, item: ReportWithPhotos): 
   field(doc, "KEGIATAN", oneLine(report.kegiatan));
   field(doc, "LOKASI", oneLine(report.lokasi));
   field(doc, "HARI / TGL", hariTanggal(report.tanggal));
+  field(doc, "JAM", jamText(report.jam_mulai, report.jam_selesai, settings.unitTimezone));
 
   ensure(doc, 60);
   doc.moveDown(0.4);
@@ -354,7 +373,15 @@ export function buildActivityRecapPdf(
     items.forEach((item, index) => {
       const cells = [
         String(index + 1),
-        `${SHORT.format(new Date(`${item.report.tanggal}T00:00:00Z`))}\n${hariTanggal(item.report.tanggal).split(",")[0]}`,
+        [
+          SHORT.format(new Date(`${item.report.tanggal}T00:00:00Z`)),
+          hariTanggal(item.report.tanggal).split(",")[0],
+          item.report.jam_mulai || item.report.jam_selesai
+            ? jamText(item.report.jam_mulai, item.report.jam_selesai, settings.unitTimezone).replace(" (hari berikutnya)", " (+1)")
+            : null
+        ]
+          .filter(Boolean)
+          .join("\n"),
         oneLine(item.report.kegiatan),
         oneLine(item.report.lokasi),
         String(item.photos.length)
@@ -395,6 +422,7 @@ export function buildActivityRecapPdf(
       doc.y = y + 26;
       field(doc, "LOKASI", oneLine(item.report.lokasi), 92);
       field(doc, "HARI / TGL", hariTanggal(item.report.tanggal), 92);
+      field(doc, "JAM", jamText(item.report.jam_mulai, item.report.jam_selesai, settings.unitTimezone), 92);
       doc.font("Helvetica-Bold").fontSize(10).fillColor(INK).text("DETAIL KEGIATAN :", M, doc.y);
       doc.font("Helvetica").fontSize(10).text(clean(item.report.detail) || "-", M, doc.y, { width: width(doc), align: "justify", lineGap: 1.5 });
       if (options.withPhotos) {

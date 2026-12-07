@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   CalendarClock,
   CalendarDays,
+  Clock,
   Camera,
   ChevronLeft,
   ChevronRight,
@@ -79,6 +80,15 @@ const HARI = new Intl.DateTimeFormat("id-ID", { weekday: "long", day: "numeric",
 const PENDEK = new Intl.DateTimeFormat("id-ID", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
 const TGL = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", year: "numeric" });
 const WAKTU = new Intl.DateTimeFormat("id-ID", { dateStyle: "medium", timeStyle: "short" });
+
+/** "08:00","10:30" → "08.00 – 10.30" (tanda +1 bila melewati tengah malam). */
+function jamText(mulai: string | null, selesai: string | null): string {
+  const fmt = (value: string) => value.replace(":", ".");
+  if (!mulai && !selesai) return "";
+  if (mulai && !selesai) return `${fmt(mulai)} – selesai`;
+  if (!mulai && selesai) return `s.d. ${fmt(selesai)}`;
+  return `${fmt(mulai as string)} – ${fmt(selesai as string)}${(selesai as string) < (mulai as string) ? " (+1 hari)" : ""}`;
+}
 
 function hariTanggal(value: string): string {
   return value ? HARI.format(parseIso(value)) : "-";
@@ -405,6 +415,11 @@ function ActivityCard({ item, onOpen }: { item: ActivityReport; onOpen: () => vo
       <span className="keg-card-body">
         <span className="keg-card-date">
           <CalendarDays size={12} /> {PENDEK.format(parseIso(item.tanggal))}
+          {item.jamMulai || item.jamSelesai ? (
+            <span className="keg-card-time">
+              <Clock size={12} /> {jamText(item.jamMulai, item.jamSelesai)}
+            </span>
+          ) : null}
         </span>
         <b className="keg-card-title">{item.kegiatan}</b>
         <span className="keg-card-meta">
@@ -543,6 +558,10 @@ function ActivityDetail({
           <dt>HARI / TGL</dt>
           <dd>{hariTanggal(item.tanggal)}</dd>
         </div>
+        <div>
+          <dt>JAM</dt>
+          <dd>{jamText(item.jamMulai, item.jamSelesai) || <span className="muted">—</span>}</dd>
+        </div>
         <div className="is-block">
           <dt>DETAIL KEGIATAN</dt>
           <dd className="keg-detail-text">{item.detail || <span className="muted">—</span>}</dd>
@@ -678,6 +697,8 @@ function ActivityForm({
   const [kegiatan, setKegiatan] = useState(initial?.kegiatan ?? "");
   const [lokasi, setLokasi] = useState(initial?.lokasi ?? "");
   const [tanggal, setTanggal] = useState(initial?.tanggal ?? isoDate(new Date()));
+  const [jamMulai, setJamMulai] = useState(initial?.jamMulai ?? "");
+  const [jamSelesai, setJamSelesai] = useState(initial?.jamSelesai ?? "");
   const [detail, setDetail] = useState(initial?.detail ?? "");
   const [slots, setSlots] = useState<PhotoSlot[]>(
     () =>
@@ -761,6 +782,7 @@ function ActivityForm({
     if (kegiatan.trim().length < 3) return setError("Isi nama kegiatan (minimal 3 karakter).");
     if (lokasi.trim().length < 2) return setError("Isi lokasi kegiatan.");
     if (!tanggal) return setError("Pilih hari / tanggal kegiatan.");
+    if (!jamMulai || !jamSelesai) return setError("Isi jam mulai dan jam selesai kegiatan.");
     if (uploading) return setError("Tunggu foto selesai diunggah.");
     setSaving(true);
     setError(null);
@@ -768,6 +790,8 @@ function ActivityForm({
       kegiatan: kegiatan.trim(),
       lokasi: lokasi.trim(),
       tanggal,
+      jamMulai: jamMulai || null,
+      jamSelesai: jamSelesai || null,
       detail: detail.trim(),
       photoIds: slots.filter((slot) => slot.photo).map((slot) => (slot.photo as ActivityPhoto).id)
     };
@@ -829,6 +853,23 @@ function ActivityForm({
           <input type="date" value={tanggal} max={isoDate(addDays(new Date(), 1))} onChange={(event) => setTanggal(event.target.value)} />
           <small>{hariTanggal(tanggal)}</small>
         </label>
+        <div className="keg-field">
+          <span>JAM *</span>
+          <div className="keg-time-row">
+            <label>
+              <small>Dari</small>
+              <input type="time" value={jamMulai} onChange={(event) => setJamMulai(event.target.value)} aria-label="Jam mulai" />
+            </label>
+            <span className="keg-time-sep">s.d.</span>
+            <label>
+              <small>Sampai</small>
+              <input type="time" value={jamSelesai} onChange={(event) => setJamSelesai(event.target.value)} aria-label="Jam selesai" />
+            </label>
+          </div>
+          {jamMulai && jamSelesai && jamSelesai < jamMulai ? (
+            <small>Jam selesai lebih awal dari jam mulai — dianggap selesai keesokan harinya.</small>
+          ) : null}
+        </div>
 
         <label className="keg-field">
           <span>DETAIL KEGIATAN</span>

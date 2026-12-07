@@ -17,6 +17,9 @@ export interface User {
   username: string | null;
   name: string;
   role: Role;
+  /** Jenis user dinamis (default = role). */
+  userTypeId?: string;
+  userTypeName?: string | null;
   unitId: string;
   regionId: string | null;
   totpEnabled: boolean;
@@ -121,9 +124,20 @@ export interface Officer {
   name: string;
   rank: string | null;
   role: Role;
+  userTypeId?: string;
+  userTypeName?: string | null;
   regionId: string | null;
   waJid: string | null;
   active: boolean;
+}
+
+/** Jenis user dinamis: nama bebas + hak akses dasar (salah satu role bawaan). */
+export interface UserType {
+  id: string;
+  name: string;
+  baseRole: Role;
+  isSystem: boolean;
+  officerCount: number;
 }
 
 export interface UnitSettings {
@@ -157,7 +171,8 @@ export interface UnitSettings {
   /** Role yang boleh membuka menu Laporan Kegiatan. */
   activityReportRoles?: Role[];
   /** Menu yang disembunyikan admin per role. */
-  menuHidden: Partial<Record<Role, MenuId[]>>;
+  /** Kunci = ID jenis user (jenis bawaan memakai ID role). */
+  menuHidden: Partial<Record<string, MenuId[]>>;
 }
 
 /** Menu navigasi dashboard. */
@@ -536,6 +551,9 @@ export interface ActivityReport {
   lokasi: string;
   /** YYYY-MM-DD */
   tanggal: string;
+  /** HH:MM */
+  jamMulai: string | null;
+  jamSelesai: string | null;
   detail: string;
   isDemo: boolean;
   createdBy: string | null;
@@ -551,6 +569,8 @@ export interface ActivityInput {
   kegiatan: string;
   lokasi: string;
   tanggal: string;
+  jamMulai: string | null;
+  jamSelesai: string | null;
   detail: string;
   photoIds: string[];
 }

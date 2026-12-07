@@ -6,6 +6,8 @@ export interface AuthUser {
   username: string | null;
   name: string;
   role: Role;
+  /** Jenis user dinamis (menentukan visibilitas menu). Default = role. */
+  userTypeId: string;
   unitId: string;
   regionId: string | null;
   totpEnabled: boolean;

@@ -26,6 +26,7 @@ export function registerAuth(app: FastifyInstance): void {
         username: officers.username,
         name: officers.name,
         role: officers.role,
+        userTypeId: officers.userTypeId,
         unitId: officers.unitId,
         regionId: officers.regionId,
         totpEnabled: officers.totpEnabled,
@@ -66,6 +67,7 @@ export function registerAuth(app: FastifyInstance): void {
       username: row.username,
       name: row.name,
       role: row.role as Role,
+      userTypeId: row.userTypeId ?? row.role,
       unitId: row.unitId,
       regionId: row.regionId,
       totpEnabled: row.totpEnabled

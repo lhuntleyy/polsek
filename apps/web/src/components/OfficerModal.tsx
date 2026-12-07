@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, Save, UserCog, X } from "lucide-react";
-import type { Officer, Region, WaGroup } from "../lib/types";
+import type { Officer, Region, UserType, WaGroup } from "../lib/types";
+import { ROLE_LABEL } from "./MenuVisibilityCard";
 import { CATEGORY_META } from "../lib/format";
 import { toWhatsAppJid } from "../lib/wa";
 
@@ -10,6 +11,8 @@ export interface OfficerFormValue {
   name: string;
   rank: string;
   role: Officer["role"];
+  /** Jenis user dinamis; role = hak akses dasar jenis ini. */
+  userTypeId: string;
   password: string;
   waJid: string;
   regionId: string;
@@ -21,18 +24,11 @@ interface OfficerModalProps {
   officer: Officer | null;
   regions: Region[];
   groups: WaGroup[];
+  userTypes: UserType[];
   onClose: () => void;
   onSubmit: (value: OfficerFormValue) => Promise<void>;
 }
 
-const ROLE_OPTIONS: Array<{ value: Officer["role"]; label: string }> = [
-  { value: "piket", label: "Piket SPKT" },
-  { value: "urc", label: "URC / Patroli" },
-  { value: "bhabin", label: "Bhabinkamtibmas" },
-  { value: "pawas", label: "Pawas" },
-  { value: "kapolsek", label: "Kapolsek" },
-  { value: "admin", label: "Admin" }
-];
 
 /** Tampilkan nomor JID sebagai nomor biasa di form (628...@s.whatsapp.net → 628...). */
 function plainNumber(jid: string | null | undefined): string {
@@ -47,12 +43,13 @@ function groupScope(group: WaGroup): string {
 }
 
 /** Widget tambah/ubah petugas: identitas, role, nomor WhatsApp, wilayah. */
-export function OfficerModal({ officer, regions, groups, onClose, onSubmit }: OfficerModalProps) {
+export function OfficerModal({ officer, regions, groups, userTypes, onClose, onSubmit }: OfficerModalProps) {
   const [value, setValue] = useState<OfficerFormValue>(() => ({
     username: officer?.username ?? "",
     name: officer?.name ?? "",
     rank: officer?.rank ?? "",
     role: officer?.role ?? "piket",
+    userTypeId: officer?.userTypeId ?? officer?.role ?? "piket",
     password: "",
     waJid: plainNumber(officer?.waJid),
     regionId: officer?.regionId ?? "",
@@ -77,6 +74,10 @@ export function OfficerModal({ officer, regions, groups, onClose, onSubmit }: Of
     }
     if (isNew && (value.password.length < 10 || !/[a-z]/i.test(value.password) || !/\d/.test(value.password))) {
       setError("Password awal minimal 10 karakter, berisi huruf dan angka.");
+      return;
+    }
+    if (!userTypes.some((type) => type.id === value.userTypeId)) {
+      setError("Pilih jenis user.");
       return;
     }
     if (value.role === "bhabin" && !value.regionId) {
@@ -143,15 +144,24 @@ export function OfficerModal({ officer, regions, groups, onClose, onSubmit }: Of
             <input value={value.rank} onChange={(event) => set("rank", event.target.value)} placeholder="Opsional" />
           </label>
           <label className="field">
-            <span>Role *</span>
+            <span>Jenis user *</span>
             <select
               className="select"
-              value={value.role}
-              onChange={(event) => set("role", event.target.value as Officer["role"])}
+              value={value.userTypeId}
+              onChange={(event) => {
+                const type = userTypes.find((item) => item.id === event.target.value);
+                setValue((previous) => ({
+                  ...previous,
+                  userTypeId: event.target.value,
+                  role: type?.baseRole ?? previous.role
+                }));
+              }}
             >
-              {ROLE_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
+              {userTypes.length === 0 ? <option value={value.userTypeId}>{value.userTypeId}</option> : null}
+              {userTypes.map((type) => (
+                <option key={type.id} value={type.id}>
+                  {type.name}
+                  {type.name !== ROLE_LABEL[type.baseRole] ? ` (akses ${ROLE_LABEL[type.baseRole]})` : ""}
                 </option>
               ))}
             </select>

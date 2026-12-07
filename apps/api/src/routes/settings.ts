@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import { settingsPatchSchema } from "@sigap/core";
+import { sanitizeMenuHidden, settingsPatchSchema, visibleMenusFor } from "@sigap/core";
+import { listUserTypes } from "../lib/user-types.js";
 import { units, waGroups } from "../db/schema.js";
 import { writeAudit } from "../lib/audit.js";
 import { DEFAULT_UNIT_ID } from "../lib/constants.js";
-import { notFound } from "../lib/errors.js";
+import { badRequest, notFound } from "../lib/errors.js";
 import { readSettings, writeSettings } from "../lib/settings.js";
 
 function serializeSettings(settings: ReturnType<typeof readSettings>) {
@@ -48,6 +49,11 @@ export function registerSettingsRoutes(app: FastifyInstance): void {
       const user = request.user;
       if (!user) throw notFound("Sesi tidak ditemukan");
       const patch = settingsPatchSchema.parse(request.body);
+      if (patch.menu_hidden) {
+        const hidden = sanitizeMenuHidden(patch.menu_hidden);
+        const empty = listUserTypes(app).find((type) => visibleMenusFor(type.base_role, hidden, type.id).length === 0);
+        if (empty) throw badRequest(`${empty.name} harus punya minimal satu menu yang tampil`);
+      }
       writeSettings(app.db, patch, user.id);
 
       const unitPatch: Record<string, unknown> = {};

@@ -263,11 +263,11 @@ export function Shell({
             >
               {theme === "light" ? <Moon size={16} /> : <Sun size={16} />}
             </button>
-            <div className="user-chip" title={`${user.name} · ${user.role}`}>
+            <div className="user-chip" title={`${user.name} · ${user.userTypeName ?? user.role}`}>
               <span className="avatar">{initials(user.name)}</span>
               <span className="user-chip-text">
                 <b>{user.name}</b>
-                <small>{user.role}</small>
+                <small>{user.userTypeName ?? user.role}</small>
               </span>
               <button className="icon-btn" type="button" onClick={onLogout} title="Keluar" aria-label="Keluar">
                 <LogOut size={15} />

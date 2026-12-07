@@ -473,6 +473,7 @@ async function ensureOfficer(
       name: input.name,
       rank: input.rank,
       role: input.role,
+      userTypeId: input.role,
       phone: null,
       waJid: input.waJid,
       regionId: input.regionId,

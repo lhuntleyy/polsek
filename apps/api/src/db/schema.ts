@@ -71,6 +71,8 @@ export const officers = sqliteTable(
     name: text("name").notNull(),
     rank: text("rank"),
     role: text("role").notNull(),
+    /** Jenis user dinamis (lihat user_types); role = hak akses dasar jenis tersebut. */
+    userTypeId: text("user_type_id"),
     phone: text("phone"),
     waJid: text("wa_jid"),
     regionId: text("region_id").references(() => regions.id),

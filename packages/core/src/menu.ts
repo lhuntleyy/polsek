@@ -25,30 +25,31 @@ export const MENU_ROLE_LIMITS: Partial<Record<MenuId, readonly Role[]>> = {
   handover: ["admin", "kapolsek", "pawas", "piket", "urc"]
 };
 
-export type MenuHidden = Partial<Record<Role, MenuId[]>>;
+/** Menu tersembunyi per jenis user (kunci = ID jenis user; jenis bawaan memakai ID role). */
+export type MenuHidden = Partial<Record<string, MenuId[]>>;
+
+/** Pola ID jenis user: huruf kecil, angka, _ atau -. */
+export const USER_TYPE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{1,39}$/;
 
 /**
  * Rapikan pengaturan menu tersembunyi dari database/input:
- * buang role/menu tak dikenal, hapus duplikat, dan jangan pernah
+ * buang kunci/menu tak dikenal, hapus duplikat, dan jangan pernah
  * menyembunyikan Sistem dari admin (supaya admin tidak terkunci keluar).
  */
 export function sanitizeMenuHidden(input: unknown): MenuHidden {
   const result: MenuHidden = {};
   if (!input || typeof input !== "object" || Array.isArray(input)) return result;
-  for (const role of ROLES) {
-    const value = (input as Record<string, unknown>)[role];
-    if (!Array.isArray(value)) continue;
-    const menus = MENU_IDS.filter(
-      (menu) => value.includes(menu) && !(role === "admin" && menu === "system")
-    );
-    if (menus.length) result[role] = menus;
+  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    if (!USER_TYPE_ID_PATTERN.test(key) || !Array.isArray(value)) continue;
+    const menus = MENU_IDS.filter((menu) => value.includes(menu) && !(key === "admin" && menu === "system"));
+    if (menus.length) result[key] = menus;
   }
   return result;
 }
 
 /** Menu yang boleh dilihat role ini: lolos RBAC bawaan dan tidak disembunyikan admin. */
-export function visibleMenusFor(role: Role, hidden: MenuHidden): MenuId[] {
-  const hiddenSet = new Set(hidden[role] ?? []);
+export function visibleMenusFor(role: Role, hidden: MenuHidden, userTypeId: string = role): MenuId[] {
+  const hiddenSet = new Set(hidden[userTypeId] ?? []);
   return MENU_IDS.filter((menu) => {
     const limit = MENU_ROLE_LIMITS[menu];
     if (limit && !limit.includes(role)) return false;

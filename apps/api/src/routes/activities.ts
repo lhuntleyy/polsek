@@ -25,10 +25,20 @@ import { buildActivityPdf, buildActivityRecapPdf, type RecapPeriod } from "../li
 
 const dateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Tanggal harus berformat YYYY-MM-DD");
 
+const timeString = z
+  .string()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Jam harus berformat JJ:MM")
+  .nullable()
+  .optional()
+  .transform((value) => value || null);
+
 const reportInputSchema = z.object({
   kegiatan: z.string().trim().min(3, "Nama kegiatan minimal 3 karakter").max(200),
   lokasi: z.string().trim().min(2, "Lokasi wajib diisi").max(200),
   tanggal: dateString,
+  /** Jam mulai & selesai (boleh melewati tengah malam, mis. 22:00–02:00). */
+  jamMulai: timeString,
+  jamSelesai: timeString,
   detail: z.string().trim().max(8000).default(""),
   photoIds: z.array(z.string().uuid()).max(MAX_PHOTOS_PER_REPORT, `Maksimal ${MAX_PHOTOS_PER_REPORT} foto`).default([])
 });
@@ -66,6 +76,8 @@ function reportDto(user: AuthUser, report: ActivityReportRow, photos: ActivityPh
     kegiatan: report.kegiatan,
     lokasi: report.lokasi,
     tanggal: report.tanggal,
+    jamMulai: report.jam_mulai,
+    jamSelesai: report.jam_selesai,
     detail: report.detail,
     isDemo: report.is_demo === 1,
     createdBy: report.created_by,
@@ -156,7 +168,7 @@ export function registerActivityRoutes(app: FastifyInstance): void {
         .get(...params) as { n: number }
     ).n;
     const rows = app.sqlite
-      .prepare(`${SELECT_REPORT} WHERE ${where} ORDER BY r.tanggal DESC, r.created_at DESC LIMIT ? OFFSET ?`)
+      .prepare(`${SELECT_REPORT} WHERE ${where} ORDER BY r.tanggal DESC, COALESCE(r.jam_mulai, '') DESC, r.created_at DESC LIMIT ? OFFSET ?`)
       .all(...params, query.limit, query.offset) as ActivityReportRow[];
     const photos = photosOf(
       app,
@@ -184,7 +196,7 @@ export function registerActivityRoutes(app: FastifyInstance): void {
     const rows = app.sqlite
       .prepare(
         `${SELECT_REPORT} WHERE r.unit_id = ? AND r.tanggal >= ? AND r.tanggal <= ?${mine}
-         ORDER BY r.tanggal ASC, r.created_at ASC LIMIT ${MAX_RECAP_REPORTS + 1}`
+         ORDER BY r.tanggal ASC, COALESCE(r.jam_mulai, '99:99') ASC, r.created_at ASC LIMIT ${MAX_RECAP_REPORTS + 1}`
       )
       .all(...params) as ActivityReportRow[];
     if (rows.length > MAX_RECAP_REPORTS) throw badRequest("Terlalu banyak laporan; persempit rentang tanggal.");
@@ -251,10 +263,24 @@ export function registerActivityRoutes(app: FastifyInstance): void {
     app.sqlite.transaction(() => {
       app.sqlite
         .prepare(
-          `INSERT INTO activity_reports (id, unit_id, kegiatan, lokasi, tanggal, detail, is_demo, created_by, updated_by, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
+          `INSERT INTO activity_reports (id, unit_id, kegiatan, lokasi, tanggal, jam_mulai, jam_selesai, detail, is_demo,
+             created_by, updated_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
         )
-        .run(id, DEFAULT_UNIT_ID, input.kegiatan, input.lokasi, input.tanggal, input.detail, user.id, user.id, now, now);
+        .run(
+          id,
+          DEFAULT_UNIT_ID,
+          input.kegiatan,
+          input.lokasi,
+          input.tanggal,
+          input.jamMulai,
+          input.jamSelesai,
+          input.detail,
+          user.id,
+          user.id,
+          now,
+          now
+        );
       attachPhotos(user, id, input.photoIds);
     })();
     writeAudit(app.db, {
@@ -282,10 +308,20 @@ export function registerActivityRoutes(app: FastifyInstance): void {
     app.sqlite.transaction(() => {
       app.sqlite
         .prepare(
-          `UPDATE activity_reports SET kegiatan = ?, lokasi = ?, tanggal = ?, detail = ?, updated_by = ?, updated_at = ?
-           WHERE id = ?`
+          `UPDATE activity_reports SET kegiatan = ?, lokasi = ?, tanggal = ?, jam_mulai = ?, jam_selesai = ?, detail = ?,
+             updated_by = ?, updated_at = ? WHERE id = ?`
         )
-        .run(input.kegiatan, input.lokasi, input.tanggal, input.detail, user.id, new Date().toISOString(), id);
+        .run(
+          input.kegiatan,
+          input.lokasi,
+          input.tanggal,
+          input.jamMulai,
+          input.jamSelesai,
+          input.detail,
+          user.id,
+          new Date().toISOString(),
+          id
+        );
       removed = attachPhotos(user, id, input.photoIds);
     })();
     deletePhotoFiles(app, removed);
