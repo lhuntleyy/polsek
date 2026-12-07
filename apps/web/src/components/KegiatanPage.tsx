@@ -13,6 +13,8 @@ import {
   FileDown,
   FlaskConical,
   ImageOff,
+  Link2,
+  LocateFixed,
   Images,
   Loader2,
   MapPin,
@@ -88,6 +90,19 @@ function jamText(mulai: string | null, selesai: string | null): string {
   if (mulai && !selesai) return `${fmt(mulai)} – selesai`;
   if (!mulai && selesai) return `s.d. ${fmt(selesai)}`;
   return `${fmt(mulai as string)} – ${fmt(selesai as string)}${(selesai as string) < (mulai as string) ? " (+1 hari)" : ""}`;
+}
+
+/** "-6.068410, 106.646752" → { lat, lng } (null bila tidak valid). */
+function parseLatLng(value: string): { lat: number; lng: number } | null {
+  const match = value.trim().match(/^(-?\d{1,2}(?:\.\d+)?)\s*[,; ]\s*(-?\d{1,3}(?:\.\d+)?)$/);
+  if (!match) return null;
+  const lat = Number(match[1]);
+  const lng = Number(match[2]);
+  return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : null;
+}
+
+function formatLatLng(lat: number | null, lng: number | null): string {
+  return lat !== null && lng !== null ? `${lat.toFixed(6)}, ${lng.toFixed(6)}` : "";
 }
 
 function hariTanggal(value: string): string {
@@ -562,10 +577,60 @@ function ActivityDetail({
           <dt>JAM</dt>
           <dd>{jamText(item.jamMulai, item.jamSelesai) || <span className="muted">—</span>}</dd>
         </div>
+        <div>
+          <dt>LATLONG</dt>
+          <dd className="keg-mono">{formatLatLng(item.lat, item.lng) || <span className="muted">—</span>}</dd>
+        </div>
+        <div>
+          <dt>NAMA DAERAH</dt>
+          <dd>{item.namaDaerah || <span className="muted">—</span>}</dd>
+        </div>
+        <div>
+          <dt>LINK MAPS</dt>
+          <dd>
+            {item.linkMaps ? (
+              <a className="keg-link" href={item.linkMaps} target="_blank" rel="noreferrer">
+                {item.linkMaps}
+              </a>
+            ) : (
+              <span className="muted">—</span>
+            )}
+          </dd>
+        </div>
+        <div className="is-block">
+          <dt>PERSONEL PELAKSANA TUGAS{item.personel.length ? ` (${item.personel.length})` : ""}</dt>
+          <dd>
+            {item.personel.length === 0 ? (
+              <span className="muted">—</span>
+            ) : (
+              <ol className="keg-personel-list">
+                {item.personel.map((name, index) => (
+                  <li key={`${name}-${index}`}>{name}</li>
+                ))}
+              </ol>
+            )}
+          </dd>
+        </div>
         <div className="is-block">
           <dt>DETAIL KEGIATAN</dt>
           <dd className="keg-detail-text">{item.detail || <span className="muted">—</span>}</dd>
         </div>
+        {item.mapUrl ? (
+          <div className="is-block">
+            <dt>PETA LOKASI</dt>
+            <dd>
+              <a
+                className="keg-doc-box keg-map"
+                href={item.linkMaps ?? `https://www.google.com/maps?q=${item.lat},${item.lng}`}
+                target="_blank"
+                rel="noreferrer"
+                title="Buka di Google Maps"
+              >
+                <img src={item.mapUrl} alt={`Peta lokasi ${item.lokasi}`} loading="lazy" />
+              </a>
+            </dd>
+          </div>
+        ) : null}
         <div className="is-block">
           <dt>
             DOKUMENTASI{item.photos.length ? ` (${item.photos.length} foto)` : ""}
@@ -699,6 +764,13 @@ function ActivityForm({
   const [tanggal, setTanggal] = useState(initial?.tanggal ?? isoDate(new Date()));
   const [jamMulai, setJamMulai] = useState(initial?.jamMulai ?? "");
   const [jamSelesai, setJamSelesai] = useState(initial?.jamSelesai ?? "");
+  const [latLng, setLatLng] = useState(formatLatLng(initial?.lat ?? null, initial?.lng ?? null));
+  const [namaDaerah, setNamaDaerah] = useState(initial?.namaDaerah ?? "");
+  const [linkMaps, setLinkMaps] = useState(initial?.linkMaps ?? "");
+  const [personel, setPersonel] = useState<string[]>(() => (initial?.personel.length ? initial.personel : [""]));
+  const [locating, setLocating] = useState(false);
+  const [resolving, setResolving] = useState(false);
+  const [locationNote, setLocationNote] = useState<string | null>(null);
   const [detail, setDetail] = useState(initial?.detail ?? "");
   const [slots, setSlots] = useState<PhotoSlot[]>(
     () =>
@@ -777,12 +849,87 @@ function ActivityForm({
     });
   }
 
+  function setPersonelAt(index: number, value: string) {
+    setPersonel((previous) => previous.map((name, i) => (i === index ? value : name)));
+  }
+
+  /** Tempel daftar banyak baris (mis. dari WhatsApp) → dipecah per personel, nomor "1." dibuang. */
+  function pastePersonel(index: number, text: string): boolean {
+    const lines = text
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^\s*\d+\s*[.)-]\s*/, "").trim())
+      .filter(Boolean);
+    if (lines.length < 2) return false;
+    setPersonel((previous) => {
+      const next = [...previous];
+      next.splice(index, previous[index]?.trim() ? 0 : 1, ...lines);
+      return next.slice(0, 40);
+    });
+    return true;
+  }
+
+  function movePersonel(index: number, delta: number) {
+    setPersonel((previous) => {
+      const target = index + delta;
+      if (target < 0 || target >= previous.length) return previous;
+      const next = [...previous];
+      [next[index], next[target]] = [next[target] as string, next[index] as string];
+      return next;
+    });
+  }
+
+  function readMyLocation() {
+    if (!navigator.geolocation) {
+      setLocationNote("Browser ini tidak mendukung GPS. Isi koordinat manual.");
+      return;
+    }
+    setLocating(true);
+    setLocationNote(null);
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        setLatLng(formatLatLng(position.coords.latitude, position.coords.longitude));
+        setLocationNote(`Lokasi HP terbaca (akurasi ±${Math.round(position.coords.accuracy)} m).`);
+        if (!linkMaps.trim()) {
+          setLinkMaps(`https://www.google.com/maps?q=${position.coords.latitude.toFixed(6)},${position.coords.longitude.toFixed(6)}`);
+        }
+        setLocating(false);
+      },
+      (cause) => {
+        setLocationNote(
+          cause.code === cause.PERMISSION_DENIED
+            ? "Izin lokasi ditolak. Aktifkan izin lokasi untuk situs ini, atau isi manual."
+            : "Lokasi HP tidak terbaca. Coba lagi di tempat terbuka, atau isi manual."
+        );
+        setLocating(false);
+      },
+      { enableHighAccuracy: true, timeout: 15_000, maximumAge: 30_000 }
+    );
+  }
+
+  async function coordsFromLink() {
+    if (!linkMaps.trim()) return;
+    setResolving(true);
+    setLocationNote(null);
+    try {
+      const result = await api.resolveMapsLink(linkMaps.trim());
+      setLatLng(formatLatLng(result.lat, result.lng));
+      setLocationNote("Koordinat diambil dari link Google Maps.");
+    } catch (cause) {
+      setLocationNote(cause instanceof Error ? cause.message : "Koordinat tidak ditemukan di link.");
+    } finally {
+      setResolving(false);
+    }
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (kegiatan.trim().length < 3) return setError("Isi nama kegiatan (minimal 3 karakter).");
     if (lokasi.trim().length < 2) return setError("Isi lokasi kegiatan.");
     if (!tanggal) return setError("Pilih hari / tanggal kegiatan.");
     if (!jamMulai || !jamSelesai) return setError("Isi jam mulai dan jam selesai kegiatan.");
+    const coords = latLng.trim() ? parseLatLng(latLng) : null;
+    if (latLng.trim() && !coords) return setError("Format LATLONG tidak valid. Contoh: -6.068410, 106.646752");
+    if (linkMaps.trim() && !/^https?:\/\//i.test(linkMaps.trim())) return setError("Link maps harus diawali https://");
     if (uploading) return setError("Tunggu foto selesai diunggah.");
     setSaving(true);
     setError(null);
@@ -792,6 +939,11 @@ function ActivityForm({
       tanggal,
       jamMulai: jamMulai || null,
       jamSelesai: jamSelesai || null,
+      lat: coords?.lat ?? null,
+      lng: coords?.lng ?? null,
+      namaDaerah: namaDaerah.trim() || null,
+      linkMaps: linkMaps.trim() || null,
+      personel: personel.map((name) => name.trim()).filter(Boolean),
       detail: detail.trim(),
       photoIds: slots.filter((slot) => slot.photo).map((slot) => (slot.photo as ActivityPhoto).id)
     };
@@ -869,6 +1021,118 @@ function ActivityForm({
           {jamMulai && jamSelesai && jamSelesai < jamMulai ? (
             <small>Jam selesai lebih awal dari jam mulai — dianggap selesai keesokan harinya.</small>
           ) : null}
+        </div>
+
+        <div className="keg-field">
+          <span>LATLONG</span>
+          <div className="keg-inline">
+            <input
+              value={latLng}
+              onChange={(event) => setLatLng(event.target.value)}
+              placeholder="-6.068410, 106.646752"
+              inputMode="text"
+              autoComplete="off"
+            />
+            <button className="btn btn-ghost" type="button" onClick={readMyLocation} disabled={locating}>
+              {locating ? <Loader2 size={14} className="spin" /> : <LocateFixed size={14} />} Lokasi saya
+            </button>
+          </div>
+          {latLng.trim() && !parseLatLng(latLng) ? <small className="keg-warn">Format: latitude, longitude</small> : null}
+        </div>
+
+        <label className="keg-field">
+          <span>NAMA DAERAH</span>
+          <textarea
+            className="keg-textarea-sm"
+            value={namaDaerah}
+            onChange={(event) => setNamaDaerah(event.target.value)}
+            rows={2}
+            maxLength={400}
+            placeholder="mis. Jl. Raya Kampung Melayu, Kp. Melayu Timur, Kec. Teluknaga, Kabupaten Tangerang, Banten 15510"
+          />
+        </label>
+
+        <div className="keg-field">
+          <span>LINK MAPS</span>
+          <div className="keg-inline">
+            <input
+              value={linkMaps}
+              onChange={(event) => setLinkMaps(event.target.value)}
+              onBlur={() => {
+                if (linkMaps.trim() && !latLng.trim()) void coordsFromLink();
+              }}
+              placeholder="https://maps.app.goo.gl/..."
+              inputMode="url"
+              autoComplete="off"
+            />
+            {linkMaps.trim() ? (
+              <button className="btn btn-ghost" type="button" onClick={() => void coordsFromLink()} disabled={resolving}>
+                {resolving ? <Loader2 size={14} className="spin" /> : <MapPin size={14} />} Ambil koordinat
+              </button>
+            ) : parseLatLng(latLng) ? (
+              <button
+                className="btn btn-ghost"
+                type="button"
+                onClick={() => {
+                  const coords = parseLatLng(latLng);
+                  if (coords) setLinkMaps(`https://www.google.com/maps?q=${coords.lat.toFixed(6)},${coords.lng.toFixed(6)}`);
+                }}
+              >
+                <Link2 size={14} /> Buat dari koordinat
+              </button>
+            ) : null}
+          </div>
+          {locationNote ? <small>{locationNote}</small> : <small>Tempel link dari tombol Bagikan di Google Maps; koordinat terisi otomatis. Peta jalan ikut tercetak di PDF.</small>}
+        </div>
+
+        <div className="keg-field">
+          <span>
+            PERSONEL PELAKSANA TUGAS <em>({personel.filter((name) => name.trim()).length})</em>
+          </span>
+          <div className="keg-personel">
+            {personel.map((name, index) => (
+              <div className="keg-personel-row" key={index}>
+                <span className="keg-personel-no">{index + 1}.</span>
+                <input
+                  value={name}
+                  maxLength={160}
+                  placeholder={index === 0 ? "mis. IPTU NAMA ( KANIT BINMAS )" : "Nama / pangkat / jabatan"}
+                  onChange={(event) => setPersonelAt(index, event.target.value)}
+                  onPaste={(event) => {
+                    if (pastePersonel(index, event.clipboardData.getData("text"))) event.preventDefault();
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      if (personel.length < 40) setPersonel((previous) => [...previous.slice(0, index + 1), "", ...previous.slice(index + 1)]);
+                    }
+                  }}
+                />
+                {index > 0 ? (
+                  <button type="button" className="icon-btn" onClick={() => movePersonel(index, -1)} aria-label="Naikkan">
+                    <ChevronLeft size={14} style={{ transform: "rotate(90deg)" }} />
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => setPersonel((previous) => (previous.length > 1 ? previous.filter((_, i) => i !== index) : [""]))}
+                  aria-label="Hapus personel"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="btn btn-ghost keg-personel-add"
+            disabled={personel.length >= 40}
+            onClick={() => setPersonel((previous) => [...previous, ""])}
+          >
+            <Plus size={14} /> Tambah personel
+          </button>
+          <small>Teks bebas (tidak terhubung ke akun petugas). Bisa tempel daftar banyak baris sekaligus; nomor urut dibuat otomatis.</small>
         </div>
 
         <label className="keg-field">

@@ -4546,3 +4546,127 @@ describe("Laporan Kegiatan — jam mulai/selesai", () => {
     await app.inject({ method: "DELETE", url: `/api/activities/${item.id}`, headers: { cookie: piket } });
   });
 });
+
+describe("Laporan Kegiatan — lokasi & peta", () => {
+  const tilePng = () => sharp({ create: { width: 256, height: 256, channels: 3, background: { r: 200, g: 220, b: 200 } } }).png().toBuffer();
+
+  it("stores coordinates, address and maps link, renders the street map and exports it", async () => {
+    const piket = await loginCookie("piket", "Demo#12345");
+    const half = await app.inject({
+      method: "POST",
+      url: "/api/activities",
+      headers: { cookie: piket },
+      payload: { kegiatan: "Patroli lokasi uji", lokasi: "Lokasi uji", tanggal: "2026-12-07", lat: -6.0684 }
+    });
+    expect(half.statusCode).toBe(400);
+
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/activities",
+      headers: { cookie: piket },
+      payload: {
+        kegiatan: "Patroli lokasi uji",
+        lokasi: "Lokasi uji",
+        tanggal: "2026-12-07",
+        jamMulai: "06:05",
+        jamSelesai: "07:45",
+        lat: -6.06841,
+        lng: 106.646752,
+        namaDaerah: "Jl. Uji, Kec. Teluknaga",
+        linkMaps: "https://maps.app.goo.gl/contohLinkUji"
+      }
+    });
+    expect(created.statusCode).toBe(201);
+    const item = created.json().item as { id: string; mapUrl: string | null; lat: number; namaDaerah: string };
+    expect(item).toMatchObject({ lat: -6.06841, namaDaerah: "Jl. Uji, Kec. Teluknaga" });
+    expect(item.mapUrl).toContain(`/api/activities/${item.id}/map.png`);
+
+    const tile = await tilePng();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(new Uint8Array(tile), { status: 200 }));
+    try {
+      const map = await app.inject({ method: "GET", url: `/api/activities/${item.id}/map.png`, headers: { cookie: piket } });
+      expect(map.statusCode).toBe(200);
+      expect(map.headers["content-type"]).toBe("image/png");
+      const meta = await sharp(map.rawPayload).metadata();
+      expect(meta.width).toBe(800);
+      const pdf = await app.inject({ method: "GET", url: `/api/activities/${item.id}/pdf`, headers: { cookie: piket } });
+      expect(pdf.statusCode).toBe(200);
+      expect(pdf.rawPayload.subarray(0, 5).toString()).toBe("%PDF-");
+      expect(fetchSpy.mock.calls.some((call) => String(call[0]).includes("tile.openstreetmap.org"))).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    // Peta gagal dimuat (offline) → PDF tetap jadi.
+    const offline = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+    try {
+      app.sqlite.prepare("UPDATE activity_reports SET lat = -7.1, lng = 110.1 WHERE id = ?").run(item.id);
+      const pdf = await app.inject({ method: "GET", url: `/api/activities/${item.id}/pdf`, headers: { cookie: piket } });
+      expect(pdf.statusCode).toBe(200);
+    } finally {
+      offline.mockRestore();
+    }
+    await app.inject({ method: "DELETE", url: `/api/activities/${item.id}`, headers: { cookie: piket } });
+  });
+
+  it("reads coordinates from Google Maps links, following short-link redirects only within Google", async () => {
+    const piket = await loginCookie("piket", "Demo#12345");
+    const direct = await app.inject({
+      method: "POST",
+      url: "/api/activities/maps-link",
+      headers: { cookie: piket },
+      payload: { url: "https://www.google.com/maps/place/Uji/@-6.068410,106.646752,17z" }
+    });
+    expect(direct.json()).toEqual({ lat: -6.06841, lng: 106.646752 });
+
+    const redirect = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(null, { status: 302, headers: { location: "https://www.google.com/maps/search/-6.068410,+106.646752?entry=tts" } })
+    );
+    try {
+      const short = await app.inject({
+        method: "POST",
+        url: "/api/activities/maps-link",
+        headers: { cookie: piket },
+        payload: { url: "https://maps.app.goo.gl/contohLinkUji" }
+      });
+      expect(short.statusCode).toBe(200);
+      expect(short.json()).toEqual({ lat: -6.06841, lng: 106.646752 });
+    } finally {
+      redirect.mockRestore();
+    }
+
+    const foreign = await app.inject({
+      method: "POST",
+      url: "/api/activities/maps-link",
+      headers: { cookie: piket },
+      payload: { url: "http://127.0.0.1:4000/internal" }
+    });
+    expect(foreign.statusCode).toBe(400);
+  });
+});
+
+describe("Laporan Kegiatan — personel pelaksana", () => {
+  it("stores free-text personnel lines (not linked to accounts)", async () => {
+    const piket = await loginCookie("piket", "Demo#12345");
+    const base = { kegiatan: "Sambang personel uji", lokasi: "Lokasi uji", tanggal: "2026-12-07", jamMulai: "06:05", jamSelesai: "07:45" };
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/activities",
+      headers: { cookie: piket },
+      payload: { ...base, personel: ["KAPOLSEK UJI. AKP NAMA FIKTIF", "  ", "IPTU FIKTIF ( KANIT BINMAS )"] }
+    });
+    expect(created.statusCode).toBe(201);
+    const item = created.json().item as { id: string; personel: string[] };
+    expect(item.personel).toEqual(["KAPOLSEK UJI. AKP NAMA FIKTIF", "IPTU FIKTIF ( KANIT BINMAS )"]);
+    const tooMany = await app.inject({
+      method: "PUT",
+      url: `/api/activities/${item.id}`,
+      headers: { cookie: piket },
+      payload: { ...base, personel: Array.from({ length: 41 }, (_, index) => `Personel ${index}`) }
+    });
+    expect(tooMany.statusCode).toBe(400);
+    const pdf = await app.inject({ method: "GET", url: `/api/activities/${item.id}/pdf`, headers: { cookie: piket } });
+    expect(pdf.statusCode).toBe(200);
+    await app.inject({ method: "DELETE", url: `/api/activities/${item.id}`, headers: { cookie: piket } });
+  });
+});

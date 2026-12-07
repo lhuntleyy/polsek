@@ -5,6 +5,7 @@ import { readSettings } from "./settings.js";
 import { safeJoin } from "./media.js";
 import { readLetterhead } from "../routes/police-reports.js";
 import type { ActivityPhotoRow, ActivityReportRow } from "./activity.js";
+import { renderStaticMap } from "./static-map.js";
 
 type Doc = PDFKit.PDFDocument;
 
@@ -142,7 +143,7 @@ function readImage(app: FastifyInstance, relative: string): Buffer | null {
 }
 
 /** Baris "LABEL : nilai" dengan titik dua sejajar. */
-function field(doc: Doc, label: string, value: string, labelWidth = 118): void {
+function field(doc: Doc, label: string, value: string, labelWidth = 118, link?: string | null): void {
   const valueWidth = width(doc) - labelWidth - 12;
   doc.font("Helvetica").fontSize(10.5);
   const height = Math.max(doc.heightOfString(value || "-", { width: valueWidth }), 13);
@@ -150,7 +151,12 @@ function field(doc: Doc, label: string, value: string, labelWidth = 118): void {
   const y = doc.y;
   doc.fillColor(INK).font("Helvetica-Bold").fontSize(10.5).text(label, M, y, { width: labelWidth });
   doc.text(":", M + labelWidth, y, { width: 10 });
-  doc.font("Helvetica").text(value || "-", M + labelWidth + 12, y, { width: valueWidth });
+  if (link) {
+    doc.font("Helvetica").fillColor("#1d4ed8").text(value, M + labelWidth + 12, y, { width: valueWidth, link, underline: true });
+    doc.fillColor(INK);
+  } else {
+    doc.font("Helvetica").text(value || "-", M + labelWidth + 12, y, { width: valueWidth });
+  }
   doc.y = y + height + 5;
   doc.x = M;
 }
@@ -222,6 +228,75 @@ function photoBox(
   doc.x = M;
 }
 
+function latLongText(report: ActivityReportRow): string {
+  return report.lat !== null && report.lng !== null ? `${report.lat.toFixed(6)}, ${report.lng.toFixed(6)}` : "-";
+}
+
+/** Baris LATLONG, NAMA DAERAH, LINK MAPS (yang kosong tetap ditulis "-" agar format seragam). */
+function locationFields(doc: Doc, report: ActivityReportRow, labelWidth?: number): void {
+  field(doc, "LATLONG", latLongText(report), labelWidth);
+  field(doc, "NAMA DAERAH", oneLine(report.nama_daerah) || "-", labelWidth);
+  field(doc, "LINK MAPS", oneLine(report.link_maps) || "-", labelWidth, report.link_maps);
+}
+
+function personelOf(report: ActivityReportRow): string[] {
+  try {
+    const parsed = JSON.parse(report.personel_json ?? "[]") as unknown;
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string" && item.trim() !== "") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** "PERSONEL PELAKSANA TUGAS :" lalu daftar bernomor. */
+function personelBlock(doc: Doc, report: ActivityReportRow, fontSize = 10.5): void {
+  const list = personelOf(report);
+  ensure(doc, 40);
+  doc.moveDown(0.3);
+  doc.fillColor(INK).font("Helvetica-Bold").fontSize(fontSize).text("PERSONEL PELAKSANA TUGAS :", M, doc.y);
+  doc.moveDown(0.15);
+  if (list.length === 0) {
+    doc.font("Helvetica").fontSize(fontSize).text("-", M + 12, doc.y);
+  }
+  list.forEach((name, index) => {
+    const text = oneLine(name);
+    doc.font("Helvetica").fontSize(fontSize);
+    const height = doc.heightOfString(text, { width: width(doc) - 34 });
+    ensure(doc, height + 2);
+    const y = doc.y;
+    doc.text(`${index + 1}.`, M + 8, y, { width: 22 });
+    doc.text(text, M + 30, y, { width: width(doc) - 34 });
+    doc.y = Math.max(doc.y, y + height) + 1;
+  });
+  doc.x = M;
+}
+
+/** Peta jalan lokasi kegiatan di dalam kotak; bila gagal dimuat, tampilkan keterangan. */
+function mapBox(doc: Doc, png: Buffer | null, report: ActivityReportRow, height: number): void {
+  const pad = 8;
+  ensure(doc, height + pad * 2 + 6);
+  const top = doc.y;
+  if (png) {
+    try {
+      doc.image(png, M + pad, top + pad, { fit: [width(doc) - pad * 2, height], align: "center", valign: "center" });
+    } catch {
+      png = null;
+    }
+  }
+  if (!png) {
+    doc.font("Helvetica-Oblique").fontSize(9.5).fillColor(MUTED).text(
+      `Peta tidak dapat dimuat saat dokumen dibuat. Koordinat: ${latLongText(report)}`,
+      M + pad,
+      top + height / 2,
+      { width: width(doc) - pad * 2, align: "center" }
+    );
+  }
+  doc.roundedRect(M, top, width(doc), height + pad * 2, 6).lineWidth(0.8).strokeColor(LINE).stroke();
+  doc.y = top + height + pad * 2 + 8;
+  doc.x = M;
+  doc.fillColor(INK);
+}
+
 /** Tata letak foto: 1 foto besar; 2 & 4 foto dua kolom; 3 atau ≥5 foto tiga kolom. */
 function photoLayout(count: number): { columns: number; cellHeight: number } {
   if (count <= 1) return { columns: 1, cellHeight: 280 };
@@ -247,8 +322,10 @@ function signature(doc: Doc, place: string, lines: { heading: string; name: stri
 }
 
 /** PDF satu laporan kegiatan, sesuai format: KEGIATAN, LOKASI, HARI/TGL, DOKUMENTASI, DETAIL. */
-export function buildActivityPdf(app: FastifyInstance, item: ReportWithPhotos): Promise<Buffer> {
+export async function buildActivityPdf(app: FastifyInstance, item: ReportWithPhotos): Promise<Buffer> {
   const { report, photos } = item;
+  const mapPng =
+    report.lat !== null && report.lng !== null ? await renderStaticMap(app, report.lat, report.lng, { width: 1000, height: 460 }) : null;
   const settings = readSettings(app.db, app.config);
   const { doc, done } = createDoc(`Laporan Kegiatan - ${oneLine(report.kegiatan)}`);
   kop(app, doc, true);
@@ -264,6 +341,8 @@ export function buildActivityPdf(app: FastifyInstance, item: ReportWithPhotos): 
   field(doc, "LOKASI", oneLine(report.lokasi));
   field(doc, "HARI / TGL", hariTanggal(report.tanggal));
   field(doc, "JAM", jamText(report.jam_mulai, report.jam_selesai, settings.unitTimezone));
+  locationFields(doc, report);
+  personelBlock(doc, report);
 
   ensure(doc, 60);
   doc.moveDown(0.4);
@@ -275,7 +354,17 @@ export function buildActivityPdf(app: FastifyInstance, item: ReportWithPhotos): 
     lineGap: 2
   });
 
-  ensure(doc, 70);
+  if (report.lat !== null && report.lng !== null) {
+    ensure(doc, 250);
+    doc.moveDown(0.9);
+    doc.fillColor(INK).font("Helvetica-Bold").fontSize(10.5).text("PETA LOKASI :", M, doc.y);
+    doc.moveDown(0.35);
+    mapBox(doc, mapPng, report, 215);
+  }
+
+  // Judul DOKUMENTASI tidak boleh tertinggal sendirian di bawah halaman.
+  const layout = photoLayout(photos.length);
+  ensure(doc, (photos.length ? layout.cellHeight + 13 : 30) + 60);
   doc.moveDown(0.9);
   doc.fillColor(INK).font("Helvetica-Bold").fontSize(10.5).text(
     `DOKUMENTASI :${photos.length ? `  (${photos.length} foto)` : ""}`,
@@ -283,7 +372,7 @@ export function buildActivityPdf(app: FastifyInstance, item: ReportWithPhotos): 
     doc.y
   );
   doc.moveDown(0.35);
-  photoBox(app, doc, photos, { ...photoLayout(photos.length), useThumb: false, captions: photos.length > 1 });
+  photoBox(app, doc, photos, { ...layout, useThumb: false, captions: photos.length > 1 });
 
   footers(doc, `Laporan Kegiatan - ${oneLine(settings.unitName)} - dibuat melalui SIGAP`);
   doc.end();
@@ -298,11 +387,17 @@ const PERIOD_LABEL: Record<RecapPeriod, string> = {
 };
 
 /** PDF rekap laporan kegiatan untuk satu periode. */
-export function buildActivityRecapPdf(
+export async function buildActivityRecapPdf(
   app: FastifyInstance,
   items: ReportWithPhotos[],
   options: { from: string; to: string; period: RecapPeriod; withPhotos: boolean }
 ): Promise<Buffer> {
+  // Peta kecil per kegiatan (dibatasi agar rekap tahunan tidak terlalu lama dibuat).
+  const maps = new Map<string, Buffer | null>();
+  const located = options.withPhotos ? items.filter((item) => item.report.lat !== null && item.report.lng !== null).slice(0, 60) : [];
+  for (const item of located) {
+    maps.set(item.report.id, await renderStaticMap(app, item.report.lat as number, item.report.lng as number, { width: 900, height: 300 }));
+  }
   const letterhead = readLetterhead(app);
   const settings = readSettings(app.db, app.config);
   const range = options.from === options.to ? longDate(options.from) : `${longDate(options.from)} s.d. ${longDate(options.to)}`;
@@ -423,9 +518,20 @@ export function buildActivityRecapPdf(
       field(doc, "LOKASI", oneLine(item.report.lokasi), 92);
       field(doc, "HARI / TGL", hariTanggal(item.report.tanggal), 92);
       field(doc, "JAM", jamText(item.report.jam_mulai, item.report.jam_selesai, settings.unitTimezone), 92);
+      locationFields(doc, item.report, 92);
+      personelBlock(doc, item.report, 10);
+      doc.moveDown(0.3);
       doc.font("Helvetica-Bold").fontSize(10).fillColor(INK).text("DETAIL KEGIATAN :", M, doc.y);
       doc.font("Helvetica").fontSize(10).text(clean(item.report.detail) || "-", M, doc.y, { width: width(doc), align: "justify", lineGap: 1.5 });
+      if (maps.has(item.report.id)) {
+        ensure(doc, 200);
+        doc.moveDown(0.5);
+        doc.font("Helvetica-Bold").fontSize(10).fillColor(INK).text("PETA LOKASI :", M, doc.y);
+        doc.moveDown(0.3);
+        mapBox(doc, maps.get(item.report.id) ?? null, item.report, 150);
+      }
       if (options.withPhotos) {
+        ensure(doc, item.photos.length ? 140 : 70);
         doc.moveDown(0.5);
         doc.font("Helvetica-Bold").fontSize(10).fillColor(INK).text(
           `DOKUMENTASI :${item.photos.length ? `  (${item.photos.length} foto)` : ""}`,

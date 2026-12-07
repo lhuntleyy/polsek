@@ -554,6 +554,14 @@ export interface ActivityReport {
   /** HH:MM */
   jamMulai: string | null;
   jamSelesai: string | null;
+  lat: number | null;
+  lng: number | null;
+  namaDaerah: string | null;
+  linkMaps: string | null;
+  /** Gambar peta jalan (server) bila koordinat terisi. */
+  mapUrl: string | null;
+  /** Personel pelaksana tugas (teks bebas). */
+  personel: string[];
   detail: string;
   isDemo: boolean;
   createdBy: string | null;
@@ -571,6 +579,11 @@ export interface ActivityInput {
   tanggal: string;
   jamMulai: string | null;
   jamSelesai: string | null;
+  lat: number | null;
+  lng: number | null;
+  namaDaerah: string | null;
+  linkMaps: string | null;
+  personel: string[];
   detail: string;
   photoIds: string[];
 }

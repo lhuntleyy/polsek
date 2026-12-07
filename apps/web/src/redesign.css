@@ -1370,3 +1370,24 @@ body.keg-sheet-open { overflow: hidden; }
 .keg-time-row small { font-size: 11.5px; color: var(--dim); }
 .keg-time-sep { padding-bottom: 13px; font-size: 13px; color: var(--muted); }
 .keg-card-time { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; color: var(--muted); font-weight: 500; }
+
+.keg-inline { display: flex; gap: 8px; }
+.keg-inline input { flex: 1; min-width: 0; }
+.keg-inline .btn { flex: none; min-height: 46px; }
+.keg-textarea-sm { min-height: 70px !important; }
+.keg-warn { color: var(--red) !important; }
+.keg-mono { font-variant-numeric: tabular-nums; }
+.keg-link { color: var(--blue); word-break: break-all; }
+.keg-map { display: block; padding: 6px; overflow: hidden; }
+.keg-map img { display: block; width: 100%; border-radius: 10px; aspect-ratio: 2 / 1; object-fit: cover; background: color-mix(in srgb, var(--text) 6%, transparent); }
+@media (max-width: 640px) {
+  .keg-inline { flex-direction: column; }
+}
+
+.keg-personel { display: flex; flex-direction: column; gap: 6px; }
+.keg-personel-row { display: flex; align-items: center; gap: 6px; }
+.keg-personel-row input { flex: 1; min-width: 0; }
+.keg-personel-row .icon-btn { flex: none; width: 36px; height: 36px; }
+.keg-personel-no { flex: none; width: 22px; font-weight: 700; color: var(--muted); text-align: right; }
+.keg-personel-add { align-self: flex-start; }
+.keg-personel-list { margin: 0; padding-left: 22px; line-height: 1.6; }

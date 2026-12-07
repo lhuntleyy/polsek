@@ -33,6 +33,11 @@ export interface ActivityReportRow {
   tanggal: string;
   jam_mulai: string | null;
   jam_selesai: string | null;
+  lat: number | null;
+  lng: number | null;
+  nama_daerah: string | null;
+  link_maps: string | null;
+  personel_json: string;
   detail: string;
   is_demo: number;
   created_by: string | null;
@@ -160,9 +165,14 @@ const DEMO_ITEMS: Array<{
   photos: number;
   hue: number;
   jam?: [string, string];
+  /** Titik perkiraan (demo) di sekitar Teluknaga & alamat umum. */
+  pos?: [number, number, string];
+  personel?: string[];
 }> = [
   {
     kegiatan: "Patroli dialogis malam hari",
+    personel: ["KANIT SAMAPTA POLSEK TELUKNAGA", "BRIPKA (ANGGOTA SAMAPTA)", "BRIGADIR (ANGGOTA SAMAPTA)"],
+    pos: [-6.0712, 106.6411, "Kp. Melayu Barat, Kec. Teluknaga, Kabupaten Tangerang, Banten"],
     jam: ["21:00", "23:30"],
     lokasi: "Pos Kamling Kp. Melayu Barat, Teluknaga",
     detail:
@@ -173,6 +183,7 @@ const DEMO_ITEMS: Array<{
   },
   {
     kegiatan: "Pengaturan lalu lintas pagi",
+    pos: [-6.0835, 106.6382, "Jl. Raya Teluknaga, Kec. Teluknaga, Kabupaten Tangerang, Banten"],
     jam: ["06:30", "08:00"],
     lokasi: "Simpang Jl. Raya Teluknaga",
     detail:
@@ -183,6 +194,8 @@ const DEMO_ITEMS: Array<{
   },
   {
     kegiatan: "Sambang Bhabinkamtibmas ke kantor desa",
+    personel: ["BHABINKAMTIBMAS DESA LEMO"],
+    pos: [-6.0428, 106.665, "Desa Lemo, Kec. Teluknaga, Kabupaten Tangerang, Banten"],
     jam: ["09:00", "11:00"],
     lokasi: "Kantor Desa Lemo",
     detail:
@@ -193,6 +206,8 @@ const DEMO_ITEMS: Array<{
   },
   {
     kegiatan: "Penyuluhan bahaya narkoba",
+    personel: ["KANIT BINMAS POLSEK TELUKNAGA", "ANGGOTA UNIT BINMAS", "ANGGOTA UNIT RESKRIM"],
+    pos: [-6.079, 106.6455, "Kec. Teluknaga, Kabupaten Tangerang, Banten"],
     jam: ["08:00", "10:30"],
     lokasi: "Aula sekolah menengah, Teluknaga",
     detail:
@@ -203,6 +218,8 @@ const DEMO_ITEMS: Array<{
   },
   {
     kegiatan: "Pengamanan ibadah Minggu",
+    personel: ["PAMAPTA POLSEK TELUKNAGA", "ANGGOTA SAMAPTA (2 PERSONEL)"],
+    pos: [-6.068, 106.647, "Kp. Melayu Timur, Kec. Teluknaga, Kabupaten Tangerang, Banten"],
     jam: ["07:00", "10:00"],
     lokasi: "Rumah ibadah di Desa Kp. Melayu Timur",
     detail: "Melaksanakan pengamanan dan pengaturan parkir kendaraan jemaat selama ibadah berlangsung. Kegiatan berjalan aman dan tertib.",
@@ -212,6 +229,8 @@ const DEMO_ITEMS: Array<{
   },
   {
     kegiatan: "Jumat Curhat bersama warga",
+    personel: ["KAPOLSEK TELUKNAGA", "KANIT BINMAS", "BHABINKAMTIBMAS DESA BABAKAN ASEM"],
+    pos: [-6.0905, 106.627, "Desa Babakan Asem, Kec. Teluknaga, Kabupaten Tangerang, Banten"],
     jam: ["13:30", "15:30"],
     lokasi: "Balai warga Desa Babakan Asem",
     detail:
@@ -222,6 +241,7 @@ const DEMO_ITEMS: Array<{
   },
   {
     kegiatan: "Patroli pantai dan kawasan wisata",
+    pos: [-6.0185, 106.656, "Desa Tanjung Pasir, Kec. Teluknaga, Kabupaten Tangerang, Banten"],
     jam: ["15:00", "17:30"],
     lokasi: "Kawasan wisata Tanjung Pasir",
     detail: "Patroli di kawasan wisata pantai, menghimbau pengunjung menjaga barang bawaan dan tidak berenang di area berbahaya.",
@@ -317,9 +337,9 @@ export async function enableActivityDemo(app: FastifyInstance, actorId: string, 
     .prepare("SELECT id FROM officers WHERE unit_id = ? AND active = 1 ORDER BY username")
     .all(DEFAULT_UNIT_ID) as Array<{ id: string }>;
   const insert = app.sqlite.prepare(
-    `INSERT INTO activity_reports (id, unit_id, kegiatan, lokasi, tanggal, jam_mulai, jam_selesai, detail, is_demo,
-       created_by, updated_by, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
+    `INSERT INTO activity_reports (id, unit_id, kegiatan, lokasi, tanggal, jam_mulai, jam_selesai, lat, lng, nama_daerah,
+       link_maps, personel_json, detail, is_demo, created_by, updated_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
   );
   for (const [index, item] of DEMO_ITEMS.entries()) {
     const id = randomUUID();
@@ -333,6 +353,11 @@ export async function enableActivityDemo(app: FastifyInstance, actorId: string, 
       localDate(item.daysAgo, timeZone),
       item.jam?.[0] ?? null,
       item.jam?.[1] ?? null,
+      item.pos?.[0] ?? null,
+      item.pos?.[1] ?? null,
+      item.pos?.[2] ?? null,
+      item.pos ? `https://www.google.com/maps?q=${item.pos[0]},${item.pos[1]}` : null,
+      JSON.stringify(item.personel ?? []),
       item.detail,
       author,
       author,

@@ -433,6 +433,9 @@ export const api = {
       body: JSON.stringify(input)
     }),
 
+  resolveMapsLink: (url: string) =>
+    request<{ lat: number; lng: number }>("/api/activities/maps-link", { method: "POST", body: JSON.stringify({ url }) }),
+
   deleteActivity: (id: string) =>
     request<{ ok: boolean }>(`/api/activities/${encodeURIComponent(id)}`, { method: "DELETE" }),
 

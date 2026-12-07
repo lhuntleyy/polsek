@@ -22,6 +22,7 @@ import {
   type ActivityReportRow
 } from "../lib/activity.js";
 import { buildActivityPdf, buildActivityRecapPdf, type RecapPeriod } from "../lib/activity-pdf.js";
+import { coordsFromMapsUrl, isGoogleMapsUrl, renderStaticMap, resolveMapsLink } from "../lib/static-map.js";
 
 const dateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Tanggal harus berformat YYYY-MM-DD");
 
@@ -39,6 +40,24 @@ const reportInputSchema = z.object({
   /** Jam mulai & selesai (boleh melewati tengah malam, mis. 22:00–02:00). */
   jamMulai: timeString,
   jamSelesai: timeString,
+  lat: z.number().min(-90).max(90).nullable().optional().transform((value) => value ?? null),
+  lng: z.number().min(-180).max(180).nullable().optional().transform((value) => value ?? null),
+  namaDaerah: z.string().trim().max(400).nullable().optional().transform((value) => value || null),
+  linkMaps: z
+    .string()
+    .trim()
+    .max(500)
+    .refine((value) => !value || /^https?:\/\//i.test(value), "Link maps harus diawali http:// atau https://")
+    .nullable()
+    .optional()
+    .transform((value) => value || null),
+  /** Personel pelaksana tugas (teks bebas per baris, mis. "IPTU ... (KANIT BINMAS)"). */
+  personel: z
+    .preprocess(
+      (value) => (Array.isArray(value) ? value.map((item) => (typeof item === "string" ? item.trim() : item)).filter(Boolean) : value),
+      z.array(z.string().max(160, "Nama personel maksimal 160 karakter")).max(40, "Maksimal 40 personel")
+    )
+    .default([]),
   detail: z.string().trim().max(8000).default(""),
   photoIds: z.array(z.string().uuid()).max(MAX_PHOTOS_PER_REPORT, `Maksimal ${MAX_PHOTOS_PER_REPORT} foto`).default([])
 });
@@ -78,6 +97,12 @@ function reportDto(user: AuthUser, report: ActivityReportRow, photos: ActivityPh
     tanggal: report.tanggal,
     jamMulai: report.jam_mulai,
     jamSelesai: report.jam_selesai,
+    lat: report.lat,
+    lng: report.lng,
+    namaDaerah: report.nama_daerah,
+    linkMaps: report.link_maps,
+    personel: parsePersonel(report.personel_json),
+    mapUrl: report.lat !== null && report.lng !== null ? `/api/activities/${report.id}/map.png?v=${encodeURIComponent(report.updated_at)}` : null,
     detail: report.detail,
     isDemo: report.is_demo === 1,
     createdBy: report.created_by,
@@ -88,6 +113,19 @@ function reportDto(user: AuthUser, report: ActivityReportRow, photos: ActivityPh
     canEdit: canManage(user, report),
     photos: photos.map(photoDto)
   };
+}
+
+function parsePersonel(value: string | null | undefined): string[] {
+  try {
+    const parsed = JSON.parse(value ?? "[]") as unknown;
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function assertCoords(input: { lat: number | null; lng: number | null }): void {
+  if ((input.lat === null) !== (input.lng === null)) throw badRequest("Isi latitude dan longitude sekaligus.");
 }
 
 function slug(value: string): string {
@@ -258,14 +296,15 @@ export function registerActivityRoutes(app: FastifyInstance): void {
   app.post("/api/activities", pre, async (request, reply) => {
     const user = await guard(request);
     const input = reportInputSchema.parse(request.body);
+    assertCoords(input);
     const id = randomUUID();
     const now = new Date().toISOString();
     app.sqlite.transaction(() => {
       app.sqlite
         .prepare(
-          `INSERT INTO activity_reports (id, unit_id, kegiatan, lokasi, tanggal, jam_mulai, jam_selesai, detail, is_demo,
-             created_by, updated_by, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
+          `INSERT INTO activity_reports (id, unit_id, kegiatan, lokasi, tanggal, jam_mulai, jam_selesai, lat, lng,
+             nama_daerah, link_maps, personel_json, detail, is_demo, created_by, updated_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
         )
         .run(
           id,
@@ -275,6 +314,11 @@ export function registerActivityRoutes(app: FastifyInstance): void {
           input.tanggal,
           input.jamMulai,
           input.jamSelesai,
+          input.lat,
+          input.lng,
+          input.namaDaerah,
+          input.linkMaps,
+          JSON.stringify(input.personel),
           input.detail,
           user.id,
           user.id,
@@ -304,12 +348,13 @@ export function registerActivityRoutes(app: FastifyInstance): void {
     if (!report) throw notFound("Laporan kegiatan tidak ditemukan");
     if (!canManage(user, report)) throw forbidden("Hanya pembuat laporan atau admin yang bisa mengubah.");
     const input = reportInputSchema.parse(request.body);
+    assertCoords(input);
     let removed: ActivityPhotoRow[] = [];
     app.sqlite.transaction(() => {
       app.sqlite
         .prepare(
-          `UPDATE activity_reports SET kegiatan = ?, lokasi = ?, tanggal = ?, jam_mulai = ?, jam_selesai = ?, detail = ?,
-             updated_by = ?, updated_at = ? WHERE id = ?`
+          `UPDATE activity_reports SET kegiatan = ?, lokasi = ?, tanggal = ?, jam_mulai = ?, jam_selesai = ?, lat = ?, lng = ?,
+             nama_daerah = ?, link_maps = ?, personel_json = ?, detail = ?, updated_by = ?, updated_at = ? WHERE id = ?`
         )
         .run(
           input.kegiatan,
@@ -317,6 +362,11 @@ export function registerActivityRoutes(app: FastifyInstance): void {
           input.tanggal,
           input.jamMulai,
           input.jamSelesai,
+          input.lat,
+          input.lng,
+          input.namaDaerah,
+          input.linkMaps,
+          JSON.stringify(input.personel),
           input.detail,
           user.id,
           new Date().toISOString(),
@@ -357,6 +407,27 @@ export function registerActivityRoutes(app: FastifyInstance): void {
       userAgent: request.headers["user-agent"] ?? null
     });
     return { ok: true };
+  });
+
+  /** Ambil koordinat dari link Google Maps (termasuk link pendek maps.app.goo.gl). */
+  app.post("/api/activities/maps-link", pre, async (request) => {
+    await guard(request);
+    const { url } = z.object({ url: z.string().trim().min(8).max(500) }).parse(request.body);
+    if (!isGoogleMapsUrl(url)) throw badRequest("Link harus dari Google Maps (maps.app.goo.gl / google.com/maps).");
+    const coords = coordsFromMapsUrl(url) ?? (await resolveMapsLink(url));
+    if (!coords) throw badRequest("Koordinat tidak ditemukan di link tersebut. Isi latitude/longitude manual.");
+    return coords;
+  });
+
+  /** Gambar peta jalan lokasi kegiatan (dipakai di detail & PDF). */
+  app.get("/api/activities/:id/map.png", pre, async (request, reply) => {
+    await guard(request);
+    const { id } = request.params as { id: string };
+    const report = getReport(id);
+    if (!report || report.lat === null || report.lng === null) throw notFound("Lokasi kegiatan belum diisi");
+    const png = await renderStaticMap(app, report.lat, report.lng);
+    if (!png) throw notFound("Peta tidak bisa dimuat (server peta tidak terjangkau)");
+    return reply.header("Content-Type", "image/png").header("Cache-Control", "private, max-age=3600").send(png);
   });
 
   // ---------------------------------------------------------------- foto
