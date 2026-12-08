@@ -1399,3 +1399,5 @@ body.keg-sheet-open { overflow: hidden; }
   .keg-page, .wil-page { height: auto; overflow: visible; }
   .keg-page { padding-bottom: 84px; }
 }
+/* Isi halaman ber-scroll tidak boleh menyusut (flex-shrink) agar header/filter tidak gepeng. */
+.keg-page > *, .wil-page > * { flex-shrink: 0; }
