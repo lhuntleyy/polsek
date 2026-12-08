@@ -1391,3 +1391,11 @@ body.keg-sheet-open { overflow: hidden; }
 .keg-personel-no { flex: none; width: 22px; font-weight: 700; color: var(--muted); text-align: right; }
 .keg-personel-add { align-self: flex-start; }
 .keg-personel-list { margin: 0; padding-left: 22px; line-height: 1.6; }
+
+/* Halaman Kegiatan & Wilayah: area konten (.main) tidak ikut scroll di desktop,
+   jadi halaman ini menyediakan scroll sendiri seperti menu lain. */
+.keg-page, .wil-page { height: 100%; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding-right: 2px; padding-bottom: 12px; }
+@media (max-width: 820px) {
+  .keg-page, .wil-page { height: auto; overflow: visible; }
+  .keg-page { padding-bottom: 84px; }
+}
