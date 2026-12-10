@@ -7,14 +7,14 @@ import { readLetterhead } from "../routes/police-reports.js";
 import type { ActivityPhotoRow, ActivityReportRow } from "./activity.js";
 import { renderStaticMap } from "./static-map.js";
 
-type Doc = PDFKit.PDFDocument;
+export type Doc = PDFKit.PDFDocument;
 
-const M = 50;
+export const M = 50;
 const BOTTOM = 60;
-const INK = "#111111";
-const MUTED = "#5b6470";
-const LINE = "#9aa1ab";
-const HEAD = "#1e293b";
+export const INK = "#111111";
+export const MUTED = "#5b6470";
+export const LINE = "#9aa1ab";
+export const HEAD = "#1e293b";
 
 export type RecapPeriod = "mingguan" | "bulanan" | "tahunan" | "rentang";
 
@@ -23,7 +23,7 @@ export interface ReportWithPhotos {
   photos: ActivityPhotoRow[];
 }
 
-function clean(value: string | null | undefined): string {
+export function clean(value: string | null | undefined): string {
   return (value ?? "")
     .replace(/[−–—]/g, "-")
     .replace(/[‘’]/g, "'")
@@ -33,12 +33,12 @@ function clean(value: string | null | undefined): string {
     .trim();
 }
 
-function oneLine(value: string | null | undefined): string {
+export function oneLine(value: string | null | undefined): string {
   return clean(value).replace(/\s+/g, " ");
 }
 
 const DAY = new Intl.DateTimeFormat("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-const SHORT = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+export const SHORT = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const LONG = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 
 /** "2026-12-07" → "Senin, 7 Desember 2026" (tanggal kalender, tanpa geser zona waktu). */
@@ -64,23 +64,23 @@ export function hariTanggal(date: string): string {
   return DAY.format(new Date(`${date}T00:00:00Z`));
 }
 
-function longDate(date: string): string {
+export function longDate(date: string): string {
   return LONG.format(new Date(`${date}T00:00:00Z`));
 }
 
-function width(doc: Doc): number {
+export function width(doc: Doc): number {
   return doc.page.width - M * 2;
 }
 
-function bottom(doc: Doc): number {
+export function bottom(doc: Doc): number {
   return doc.page.height - BOTTOM;
 }
 
-function ensure(doc: Doc, height: number): void {
+export function ensure(doc: Doc, height: number): void {
   if (doc.y + height > bottom(doc)) doc.addPage();
 }
 
-function createDoc(title: string): { doc: Doc; done: Promise<Buffer> } {
+export function createDoc(title: string): { doc: Doc; done: Promise<Buffer> } {
   const doc = new PDFDocument({
     size: "A4",
     margins: { top: 46, left: M, right: M, bottom: BOTTOM },
@@ -96,7 +96,7 @@ function createDoc(title: string): { doc: Doc; done: Promise<Buffer> } {
   return { doc, done };
 }
 
-function kop(app: FastifyInstance, doc: Doc, withLogo: boolean): void {
+export function kop(app: FastifyInstance, doc: Doc, withLogo: boolean): void {
   const letterhead = readLetterhead(app);
   const kopWidth = 250;
   const top = doc.y;
@@ -117,7 +117,7 @@ function kop(app: FastifyInstance, doc: Doc, withLogo: boolean): void {
   }
 }
 
-function footers(doc: Doc, label: string): void {
+export function footers(doc: Doc, label: string): void {
   const range = doc.bufferedPageRange();
   for (let index = 0; index < range.count; index += 1) {
     doc.switchToPage(range.start + index);
@@ -305,7 +305,7 @@ function photoLayout(count: number): { columns: number; cellHeight: number } {
   return { columns: 3, cellHeight: 120 };
 }
 
-function signature(doc: Doc, place: string, lines: { heading: string; name: string; rank: string }): void {
+export function signature(doc: Doc, place: string, lines: { heading: string; name: string; rank: string }): void {
   ensure(doc, 100);
   doc.moveDown(0.9);
   const x = M + width(doc) - 230;
@@ -338,6 +338,8 @@ export async function buildActivityPdf(app: FastifyInstance, item: ReportWithPho
   doc.moveDown(1.2);
 
   field(doc, "KEGIATAN", oneLine(report.kegiatan));
+  field(doc, "JENIS KEGIATAN", oneLine(report.jenis_name) || "-");
+  field(doc, "DIVISI / UNIT", oneLine(report.divisi_name) || "-");
   field(doc, "LOKASI", oneLine(report.lokasi));
   field(doc, "HARI / TGL", hariTanggal(report.tanggal));
   field(doc, "JAM", jamText(report.jam_mulai, report.jam_selesai, settings.unitTimezone));
@@ -379,6 +381,76 @@ export async function buildActivityPdf(app: FastifyInstance, item: ReportWithPho
   return done;
 }
 
+type CountTable = { title: string; rows: Array<[string, number, number?]>; extraHeader?: string };
+
+/** Satu tabel "nama | (tambahan) | jumlah" selebar `tableWidth` mulai di (x, doc.y). */
+function drawCountTable(doc: Doc, table: CountTable, x: number, tableWidth: number, breakable: boolean): number {
+  const extra = table.extraHeader ? 62 : 0;
+  const nameWidth = tableWidth - 64 - extra;
+  let y = doc.y;
+  const header = () => {
+    doc.rect(x, y, tableWidth, 17).fill(HEAD);
+    doc.font("Helvetica-Bold").fontSize(8.5).fillColor("#ffffff");
+    doc.text(table.title, x + 5, y + 5, { width: nameWidth, lineBreak: false });
+    if (table.extraHeader) doc.text(table.extraHeader, x + tableWidth - 52 - extra, y + 5, { width: extra, align: "right", lineBreak: false });
+    doc.text("Jumlah", x + tableWidth - 50, y + 5, { width: 45, align: "right", lineBreak: false });
+    y += 17;
+  };
+  header();
+  const rows = table.rows.length ? table.rows : [["-", 0] as [string, number]];
+  rows.forEach(([name, value, more], index) => {
+    doc.font("Helvetica").fontSize(8.5);
+    const height = Math.max(15, doc.heightOfString(name, { width: nameWidth }) + 6);
+    if (breakable && y + height > bottom(doc)) {
+      doc.addPage();
+      y = doc.y;
+      header();
+    }
+    if (index % 2) doc.rect(x, y, tableWidth, height).fill("#f3f4f6");
+    doc.fillColor(INK).font("Helvetica").fontSize(8.5).text(name, x + 5, y + 4, { width: nameWidth });
+    if (table.extraHeader) {
+      doc.text(more === undefined ? "-" : String(more), x + tableWidth - 52 - extra, y + 4, { width: extra, align: "right", lineBreak: false });
+    }
+    doc.font("Helvetica-Bold").text(String(value), x + tableWidth - 50, y + 4, { width: 45, align: "right", lineBreak: false });
+    doc.moveTo(x, y + height).lineTo(x + tableWidth, y + height).lineWidth(0.4).strokeColor(LINE).stroke();
+    y += height;
+  });
+  return y;
+}
+
+function countTableHeight(doc: Doc, table: CountTable, tableWidth: number): number {
+  const nameWidth = tableWidth - 64 - (table.extraHeader ? 62 : 0);
+  doc.font("Helvetica").fontSize(8.5);
+  const rows = table.rows.length ? table.rows : [["-", 0]];
+  return 17 + rows.reduce((sum, [name]) => sum + Math.max(15, doc.heightOfString(String(name), { width: nameWidth }) + 6), 0);
+}
+
+/**
+ * Tabel rekap jumlah (mis. per jenis & per divisi): berdampingan bila muat di
+ * sisa halaman; bila terlalu panjang, disusun bertumpuk dan boleh pindah halaman.
+ */
+export function countTables(doc: Doc, tables: CountTable[]): void {
+  const gap = 14;
+  const sideWidth = (width(doc) - gap * (tables.length - 1)) / tables.length;
+  const tallest = Math.max(...tables.map((table) => countTableHeight(doc, table, sideWidth)));
+  if (tallest <= bottom(doc) - doc.page.margins.top - 20) {
+    ensure(doc, tallest + 4);
+    const top = doc.y;
+    let maxY = top;
+    tables.forEach((table, index) => {
+      doc.y = top;
+      maxY = Math.max(maxY, drawCountTable(doc, table, M + index * (sideWidth + gap), sideWidth, false));
+    });
+    doc.y = maxY;
+  } else {
+    for (const table of tables) {
+      ensure(doc, 60);
+      doc.y = drawCountTable(doc, table, M, width(doc), true) + 10;
+    }
+  }
+  doc.x = M;
+}
+
 const PERIOD_LABEL: Record<RecapPeriod, string> = {
   mingguan: "REKAP MINGGUAN",
   bulanan: "REKAP BULANAN",
@@ -390,7 +462,7 @@ const PERIOD_LABEL: Record<RecapPeriod, string> = {
 export async function buildActivityRecapPdf(
   app: FastifyInstance,
   items: ReportWithPhotos[],
-  options: { from: string; to: string; period: RecapPeriod; withPhotos: boolean }
+  options: { from: string; to: string; period: RecapPeriod; withPhotos: boolean; filterLabel?: string | null }
 ): Promise<Buffer> {
   // Peta kecil per kegiatan (dibatasi agar rekap tahunan tidak terlalu lama dibuat).
   const maps = new Map<string, Buffer | null>();
@@ -414,6 +486,7 @@ export async function buildActivityRecapPdf(
     align: "center"
   });
   doc.font("Helvetica").fontSize(10).fillColor(MUTED).text(`Periode ${range}`, { width: width(doc), align: "center" });
+  if (options.filterLabel) doc.fontSize(9).text(oneLine(options.filterLabel), { width: width(doc), align: "center" });
   doc.moveDown(0.8);
 
   const photoTotal = items.reduce((sum, item) => sum + item.photos.length, 0);
@@ -446,8 +519,9 @@ export async function buildActivityRecapPdf(
     const cols = [
       { header: "No", w: 0.5, align: "center" as const },
       { header: "Hari / Tgl", w: 1.7 },
-      { header: "Kegiatan", w: 3.8 },
-      { header: "Lokasi", w: 3.6 },
+      { header: "Kegiatan", w: 3.3 },
+      { header: "Jenis / Divisi", w: 2.1 },
+      { header: "Lokasi", w: 2.9 },
       { header: "Foto", w: 0.6, align: "center" as const }
     ];
     const total = cols.reduce((sum, col) => sum + col.w, 0);
@@ -478,6 +552,7 @@ export async function buildActivityRecapPdf(
           .filter(Boolean)
           .join("\n"),
         oneLine(item.report.kegiatan),
+        [oneLine(item.report.jenis_name) || "-", oneLine(item.report.divisi_name)].filter(Boolean).join("\n"),
         oneLine(item.report.lokasi),
         String(item.photos.length)
       ];
@@ -501,9 +576,31 @@ export async function buildActivityRecapPdf(
     doc.x = M;
     doc.moveDown(1);
 
+    // ---- ringkasan per jenis & divisi
+    ensure(doc, 120);
+    doc.font("Helvetica-Bold").fontSize(11).fillColor(INK).text("II. RINGKASAN JENIS KEGIATAN & DIVISI / UNIT", M, doc.y);
+    doc.moveDown(0.4);
+    // Satu kegiatan dengan beberapa jenis/divisi dihitung di setiap jenis/divisi tersebut.
+    const count = (pick: (row: ActivityReportRow) => string[], empty: string) => {
+      const map = new Map<string, number>();
+      for (const item of items) {
+        const names = pick(item.report).map(oneLine).filter(Boolean);
+        for (const key of names.length ? names : [empty]) map.set(key, (map.get(key) ?? 0) + 1);
+      }
+      return [...map.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "id"));
+    };
+    countTables(doc, [
+      { title: "Jenis kegiatan", rows: count((row) => row.jenis_names, "Tanpa jenis") },
+      { title: "Divisi / unit", rows: count((row) => row.divisi_names, "Tanpa divisi") }
+    ]);
+    doc.font("Helvetica-Oblique").fontSize(8).fillColor(MUTED);
+    doc.text("Kegiatan dengan lebih dari satu jenis/divisi dihitung pada masing-masing jenis/divisi.", M, doc.y + 4, { width: width(doc) });
+    doc.fillColor(INK);
+    doc.moveDown(1);
+
     // ---- rincian per kegiatan
     ensure(doc, 120);
-    doc.font("Helvetica-Bold").fontSize(11).fillColor(INK).text("II. RINCIAN KEGIATAN", M, doc.y);
+    doc.font("Helvetica-Bold").fontSize(11).fillColor(INK).text("III. RINCIAN KEGIATAN", M, doc.y);
     doc.moveDown(0.4);
     items.forEach((item, index) => {
       ensure(doc, options.withPhotos && item.photos.length ? 230 : 120);
@@ -515,6 +612,8 @@ export async function buildActivityRecapPdf(
         ellipsis: true
       });
       doc.y = y + 26;
+      field(doc, "JENIS", oneLine(item.report.jenis_name) || "-", 92);
+      field(doc, "DIVISI / UNIT", oneLine(item.report.divisi_name) || "-", 92);
       field(doc, "LOKASI", oneLine(item.report.lokasi), 92);
       field(doc, "HARI / TGL", hariTanggal(item.report.tanggal), 92);
       field(doc, "JAM", jamText(item.report.jam_mulai, item.report.jam_selesai, settings.unitTimezone), 92);

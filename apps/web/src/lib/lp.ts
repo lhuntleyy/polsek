@@ -105,6 +105,8 @@ export interface PoliceReportSummary {
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Permintaan hapus yang menunggu persetujuan admin. */
+  deletionPending?: { id: string; requestedBy: string | null; requestedAt: string; reason: string | null } | null;
 }
 
 export interface Letterhead {

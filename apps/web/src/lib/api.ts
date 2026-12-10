@@ -17,6 +17,11 @@ import type {
   MapMode,
   MapStats,
   ActivityInput,
+  ActivityOption,
+  ActivityOptionKind,
+  CoverageSummary,
+  DeleteResult,
+  DeletionRequest,
   Role,
   UserType,
   ReplyTemplate,
@@ -349,8 +354,11 @@ export const api = {
       body: JSON.stringify(data)
     }),
 
-  deletePoliceReport: (id: string) =>
-    request<{ ok: boolean }>(`/api/police-reports/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  deletePoliceReport: (id: string, reason?: string) =>
+    request<DeleteResult>(`/api/police-reports/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      ...(reason ? { body: JSON.stringify({ reason }) } : {})
+    }),
 
   deleteReporter: (id: string) =>
     request<{ ok: boolean; tickets: number; media: number }>(
@@ -410,13 +418,26 @@ export const api = {
   saveReplyTemplates: (items: ReplyTemplate[]) =>
     request<{ items: ReplyTemplate[] }>("/api/reply-templates", { method: "PUT", body: JSON.stringify({ items }) }),
 
-  activities: (filters: { from?: string; to?: string; q?: string; mine?: boolean; limit?: number; offset?: number } = {}) =>
+  activities: (
+    filters: {
+      from?: string;
+      to?: string;
+      q?: string;
+      mine?: boolean;
+      jenisId?: string;
+      divisiId?: string;
+      limit?: number;
+      offset?: number;
+    } = {}
+  ) =>
     request<{ items: ActivityReport[]; total: number; demoCount: number }>(
       `/api/activities${queryString({
         from: filters.from,
         to: filters.to,
         q: filters.q,
         mine: filters.mine ? "1" : undefined,
+        jenisId: filters.jenisId,
+        divisiId: filters.divisiId,
         limit: filters.limit,
         offset: filters.offset
       })}`
@@ -436,8 +457,56 @@ export const api = {
   resolveMapsLink: (url: string) =>
     request<{ lat: number; lng: number }>("/api/activities/maps-link", { method: "POST", body: JSON.stringify({ url }) }),
 
-  deleteActivity: (id: string) =>
-    request<{ ok: boolean }>(`/api/activities/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  deleteActivity: (id: string, reason?: string) =>
+    request<DeleteResult>(`/api/activities/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      ...(reason ? { body: JSON.stringify({ reason }) } : {})
+    }),
+
+  reverseGeocode: (lat: number, lng: number) =>
+    request<{ namaDaerah: string }>("/api/activities/reverse-geocode", { method: "POST", body: JSON.stringify({ lat, lng }) }),
+
+  activityCoverage: (filters: { from: string; to: string; mine?: boolean; jenisId?: string; divisiId?: string }) =>
+    request<CoverageSummary>(
+      `/api/activities/coverage${queryString({
+        from: filters.from,
+        to: filters.to,
+        mine: filters.mine ? "1" : undefined,
+        jenisId: filters.jenisId,
+        divisiId: filters.divisiId
+      })}`
+    ),
+
+  activityOptions: () => request<{ jenis: ActivityOption[]; divisi: ActivityOption[] }>("/api/activity-options"),
+
+  createActivityOption: (kind: ActivityOptionKind, name: string) =>
+    request<{ item: ActivityOption }>("/api/activity-options", { method: "POST", body: JSON.stringify({ kind, name }) }),
+
+  renameActivityOption: (id: string, name: string) =>
+    request<{ item: ActivityOption }>(`/api/activity-options/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name })
+    }),
+
+  orderActivityOptions: (kind: ActivityOptionKind, ids: string[]) =>
+    request<{ ok: boolean }>("/api/activity-options/order", { method: "PUT", body: JSON.stringify({ kind, ids }) }),
+
+  deleteActivityOption: (id: string) =>
+    request<DeleteResult & { mode?: "deleted" | "deactivated"; used?: number }>(
+      `/api/activity-options/${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    ),
+
+  deletionRequests: (status: "pending" | "history" | "all" = "pending") =>
+    request<{ items: DeletionRequest[]; pending: number; canApprove: boolean; approver: string; kapolsekCanApprove: boolean }>(
+      `/api/deletion-requests${queryString({ status })}`
+    ),
+
+  decideDeletion: (id: string, action: "approve" | "reject" | "cancel", note?: string) =>
+    request<{ ok: boolean; status?: string; message?: string; item: DeletionRequest }>(
+      `/api/deletion-requests/${encodeURIComponent(id)}/${action}`,
+      { method: "POST", body: JSON.stringify(note ? { note } : {}) }
+    ),
 
   /** Unggah satu foto dokumentasi (dengan progres). */
   uploadActivityPhoto: (file: Blob, filename: string, onProgress?: (fraction: number) => void) =>

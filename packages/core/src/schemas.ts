@@ -137,9 +137,11 @@ export const settingsPatchSchema = z
     emergency_auto_forward: z.boolean().optional(),
     operator_mode: z.boolean().optional(),
     operator_auto_ack: z.boolean().optional(),
+    deletion_kapolsek_approve: z.boolean().optional(),
     emergency_spam_block_days: z.number().int().min(0).max(365).optional(),
     phone_view_roles: z.array(z.enum(ROLES)).max(ROLES.length).optional(),
     activity_report_roles: z.array(z.enum(ROLES)).max(ROLES.length).optional(),
+    activity_edit_roles: z.array(z.enum(ROLES)).max(ROLES.length).optional(),
     menu_hidden: z
       .record(z.string().regex(USER_TYPE_ID_PATTERN), z.array(z.enum(MENU_IDS)).max(MENU_IDS.length))
       .optional()

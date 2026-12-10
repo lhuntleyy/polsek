@@ -32,6 +32,8 @@ import { registerWilayahRoutes } from "./routes/wilayah.js";
 import { registerActivityRoutes } from "./routes/activities.js";
 import { registerTicketMessageRoutes } from "./routes/ticket-messages.js";
 import { registerUserTypeRoutes } from "./routes/user-types.js";
+import { registerDeletionRequestRoutes } from "./routes/deletion-requests.js";
+import { registerActivityOptionRoutes } from "./routes/activity-options.js";
 import { sweepStagedActivityPhotos } from "./lib/activity.js";
 import { runWilayahAutoSync } from "./lib/wilayah-sync.js";
 import { sweepMaintenance, sweepStagedMedia } from "./lib/media.js";
@@ -276,6 +278,8 @@ export async function buildApp(
   registerActivityRoutes(app);
   registerTicketMessageRoutes(app);
   registerUserTypeRoutes(app);
+  registerDeletionRequestRoutes(app);
+  registerActivityOptionRoutes(app);
 
   try {
     sweepStagedMedia(app.db, config);

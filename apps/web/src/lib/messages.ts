@@ -65,3 +65,6 @@ export function renderTemplate(body: string, vars: TemplateVars): string {
 }
 
 export const TEMPLATE_VARIABLES = ["{nama}", "{tiket}", "{kategori}", "{status}", "{polsek}", "{waktu}"];
+
+/** Event window yang dipicu App saat SSE "deletion.updated" diterima (permintaan hapus berubah). */
+export const DELETION_EVENT = "sigap:deletion-updated";

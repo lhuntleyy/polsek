@@ -27,6 +27,8 @@ import { api } from "../lib/api";
 import { passwordProblem } from "./ChangePasswordPage";
 import { GroupCategoryPicker, GroupModal, type GroupFormValue } from "./GroupModal";
 import { CrimeTypesCard } from "./CrimeTypesCard";
+import { ActivityOptionsCard } from "./ActivityOptionsCard";
+import { DeletionRequestsCard } from "./DeletionRequestsCard";
 import { ReplyTemplatesCard } from "./ReplyTemplatesCard";
 import { OfficerModal, type OfficerFormValue } from "./OfficerModal";
 import { MenuVisibilityCard, menuHiddenProblem } from "./MenuVisibilityCard";
@@ -1058,6 +1060,7 @@ export function SettingsPage({
           </p>
         </div>
         <div style={{ marginTop: 10, maxWidth: 680, display: "grid", gap: 10 }}>
+          <DeletionRequestsCard user={user} onToast={onToast} />
           <PasswordCard onToast={onToast} />
           <TotpCard user={user} onToast={onToast} onTotpEnabled={onTotpEnabled} />
           <PushCard onToast={onToast} />
@@ -1099,7 +1102,9 @@ export function SettingsPage({
             }}
             onToast={onToast}
           />
+          <DeletionRequestsCard user={user} onToast={onToast} />
           <CrimeTypesCard onToast={onToast} />
+          <ActivityOptionsCard onToast={onToast} />
           <section className="panel settings-card">
             <header className="card-head">
               <div>

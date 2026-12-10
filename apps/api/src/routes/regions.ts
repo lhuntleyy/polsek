@@ -12,6 +12,7 @@ import { officers, regions, tickets } from "../db/schema.js";
 import { writeAudit } from "../lib/audit.js";
 import { DEFAULT_UNIT_ID } from "../lib/constants.js";
 import { badRequest, notFound } from "../lib/errors.js";
+import { registerDeletionHandler, submitDeletion } from "../lib/deletion.js";
 
 export function registerRegionRoutes(app: FastifyInstance): void {
   app.get("/api/regions", { preHandler: app.authenticate }, async (request) => {
@@ -160,13 +161,16 @@ export function registerRegionRoutes(app: FastifyInstance): void {
     }
   );
 
-  app.delete(
-    "/api/regions/:id",
-    { preHandler: app.requireRole("admin") },
-    async (request) => {
-      const user = request.user;
-      if (!user) throw notFound("Sesi tidak ditemukan");
-      const { id } = request.params as { id: string };
+  registerDeletionHandler(app, "region", {
+    describe: (id) => {
+      const row = app.sqlite.prepare("SELECT name FROM regions WHERE unit_id = ? AND id = ?").get(DEFAULT_UNIT_ID, id) as
+        | { name: string }
+        | undefined;
+      return row ? `Wilayah ${row.name}` : null;
+    },
+    perform: async (id, context) => {
+      const user = context.actor;
+      const request = { ip: context.ip, headers: { "user-agent": context.userAgent ?? undefined } };
       const existing = app.db
         .select()
         .from(regions)
@@ -238,5 +242,11 @@ export function registerRegionRoutes(app: FastifyInstance): void {
       });
       return { ok: true, mode: "deleted" as const };
     }
-  );
+  });
+
+  app.delete("/api/regions/:id", { preHandler: app.requireRole("admin") }, async (request, reply) => {
+    if (!request.user) throw notFound("Sesi tidak ditemukan");
+    const { id } = request.params as { id: string };
+    return submitDeletion(app, request, reply, "region", id);
+  });
 }

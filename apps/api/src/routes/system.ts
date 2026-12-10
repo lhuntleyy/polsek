@@ -34,6 +34,7 @@ import type { GatewayCommand } from "../lib/gateway-state.js";
 import { readSettings } from "../lib/settings.js";
 import { getUserType, listUserTypes } from "../lib/user-types.js";
 import { GROUP_CATEGORY_VALUES, parseGroupCategories } from "../lib/group-routing.js";
+import { registerDeletionHandler, submitDeletion } from "../lib/deletion.js";
 
 /** Jenis aduan per grup; "*" (semua jenis) tidak digabung dengan jenis lain. */
 const groupCategoriesSchema = z
@@ -615,13 +616,16 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     }
   );
 
-  app.delete(
-    "/api/officers/:id",
-    { preHandler: app.requireRole("admin") },
-    async (request) => {
-      const user = request.user;
-      if (!user) throw notFound("Sesi tidak ditemukan");
-      const { id } = request.params as { id: string };
+  registerDeletionHandler(app, "officer", {
+    describe: (id) => {
+      const row = app.sqlite.prepare("SELECT name, username FROM officers WHERE unit_id = ? AND id = ?").get(DEFAULT_UNIT_ID, id) as
+        | { name: string; username: string | null }
+        | undefined;
+      return row ? `${row.name}${row.username ? ` (@${row.username})` : ""}` : null;
+    },
+    perform: async (id, context) => {
+      const user = context.actor;
+      const request = { ip: context.ip, headers: { "user-agent": context.userAgent ?? undefined } };
       if (id === user.id) throw badRequest("Tidak bisa menghapus akun sendiri");
       const existing = app.db.select().from(officers).where(eq(officers.id, id)).get();
       if (!existing || existing.unitId !== DEFAULT_UNIT_ID) {
@@ -670,7 +674,13 @@ export function registerSystemRoutes(app: FastifyInstance): void {
       });
       return { ok: true, mode: "deactivated" as const };
     }
-  );
+  });
+
+  app.delete("/api/officers/:id", { preHandler: app.requireRole("admin") }, async (request, reply) => {
+    if (!request.user) throw notFound("Sesi tidak ditemukan");
+    const { id } = request.params as { id: string };
+    return submitDeletion(app, request, reply, "officer", id);
+  });
 
   app.post(
     "/api/officers/:id/reset-password",

@@ -3284,13 +3284,20 @@ describe("Laporan Polisi (LP) & kop surat", () => {
       url: `/api/police-reports/${id}`,
       headers: { cookie: piket }
     });
-    expect(piketDelete.statusCode).toBe(403);
+    // Piket hanya bisa MENGAJUKAN hapus; LP tetap ada sampai disetujui admin.
+    expect(piketDelete.statusCode).toBe(202);
+    expect(piketDelete.json().pending).toBe(true);
+    const stillThere = await app.inject({ method: "GET", url: `/api/police-reports/${id}`, headers: { cookie: admin } });
+    expect(stillThere.statusCode).toBe(200);
     const adminDelete = await app.inject({
       method: "DELETE",
       url: `/api/police-reports/${id}`,
       headers: { cookie: admin }
     });
     expect(adminDelete.statusCode).toBe(200);
+    // Permintaan piket ikut tertutup karena admin langsung menghapus.
+    const pending = await app.inject({ method: "GET", url: "/api/deletion-requests", headers: { cookie: admin } });
+    expect(pending.json().pending).toBe(0);
   });
 
   it("creates a missing-person report (kehilangan orang) with its own numbering", async () => {
@@ -4668,5 +4675,405 @@ describe("Laporan Kegiatan — personel pelaksana", () => {
     const pdf = await app.inject({ method: "GET", url: `/api/activities/${item.id}/pdf`, headers: { cookie: piket } });
     expect(pdf.statusCode).toBe(200);
     await app.inject({ method: "DELETE", url: `/api/activities/${item.id}`, headers: { cookie: piket } });
+  });
+});
+
+describe("Persetujuan penghapusan data", () => {
+  const base = { kegiatan: "Kegiatan uji hapus", lokasi: "Lokasi uji", tanggal: "2026-12-08", jamMulai: "08:00", jamSelesai: "09:00" };
+  const create = async (cookie: string, kegiatan: string) => {
+    const created = await app.inject({ method: "POST", url: "/api/activities", headers: { cookie }, payload: { ...base, kegiatan } });
+    expect(created.statusCode).toBe(201);
+    return created.json().item.id as string;
+  };
+  const exists = (id: string) => Boolean(app.sqlite.prepare("SELECT 1 FROM activity_reports WHERE id = ?").get(id));
+
+  it("turns non-admin deletes into pending requests that admin (or Kapolsek when enabled) decides", async () => {
+    const admin = await loginCookie("admin", "Admin#12345");
+    const piket = await loginCookie("piket", "Demo#12345");
+    const kapolsek = await loginCookie("kapolsek", "Demo#12345");
+
+    const id = await create(piket, "Uji hapus disetujui");
+    const asked = await app.inject({
+      method: "DELETE",
+      url: `/api/activities/${id}`,
+      headers: { cookie: piket },
+      payload: { reason: "Laporan ganda" }
+    });
+    expect(asked.statusCode).toBe(202);
+    expect(asked.json()).toMatchObject({ pending: true });
+    expect(exists(id)).toBe(true);
+    // Mengajukan dua kali tidak membuat permintaan ganda.
+    const again = await app.inject({ method: "DELETE", url: `/api/activities/${id}`, headers: { cookie: piket } });
+    expect(again.json().requestId).toBe(asked.json().requestId);
+
+    const detail = await app.inject({ method: "GET", url: `/api/activities/${id}`, headers: { cookie: piket } });
+    expect(detail.json().item.deletionPending).toMatchObject({ reason: "Laporan ganda" });
+
+    const mine = await app.inject({ method: "GET", url: "/api/deletion-requests", headers: { cookie: piket } });
+    const requestId = asked.json().requestId as string;
+    expect(mine.json().canApprove).toBe(false);
+    expect(mine.json().items.map((item: { id: string }) => item.id)).toContain(requestId);
+    const piketApprove = await app.inject({ method: "POST", url: `/api/deletion-requests/${requestId}/approve`, headers: { cookie: piket } });
+    expect(piketApprove.statusCode).toBe(403);
+
+    // Toggle mati → Kapolsek belum berwenang.
+    const kapolsekDenied = await app.inject({ method: "POST", url: `/api/deletion-requests/${requestId}/approve`, headers: { cookie: kapolsek } });
+    expect(kapolsekDenied.statusCode).toBe(403);
+    const toggle = await app.inject({ method: "PATCH", url: "/api/settings", headers: { cookie: admin }, payload: { deletion_kapolsek_approve: true } });
+    expect(toggle.statusCode).toBe(200);
+    expect(toggle.json().settings.deletionKapolsekApprove).toBe(true);
+    const list = await app.inject({ method: "GET", url: "/api/deletion-requests", headers: { cookie: kapolsek } });
+    expect(list.json().canApprove).toBe(true);
+    expect(list.json().items.some((item: { id: string }) => item.id === requestId)).toBe(true);
+    const approved = await app.inject({
+      method: "POST",
+      url: `/api/deletion-requests/${requestId}/approve`,
+      headers: { cookie: kapolsek },
+      payload: { note: "OK" }
+    });
+    expect(approved.statusCode).toBe(200);
+    expect(approved.json()).toMatchObject({ status: "approved", item: { status: "approved", deciderName: expect.any(String) } });
+    expect(exists(id)).toBe(false);
+    const twice = await app.inject({ method: "POST", url: `/api/deletion-requests/${requestId}/approve`, headers: { cookie: admin } });
+    expect(twice.statusCode).toBe(409);
+
+    await app.inject({ method: "PATCH", url: "/api/settings", headers: { cookie: admin }, payload: { deletion_kapolsek_approve: false } });
+  });
+
+  it("supports reject, cancel, failed approvals and direct admin deletes with a history", async () => {
+    const admin = await loginCookie("admin", "Admin#12345");
+    const piket = await loginCookie("piket", "Demo#12345");
+
+    const kept = await create(piket, "Uji hapus ditolak");
+    const rejectReq = (await app.inject({ method: "DELETE", url: `/api/activities/${kept}`, headers: { cookie: piket } })).json().requestId;
+    const rejected = await app.inject({
+      method: "POST",
+      url: `/api/deletion-requests/${rejectReq}/reject`,
+      headers: { cookie: admin },
+      payload: { note: "Masih diperlukan" }
+    });
+    expect(rejected.json().item).toMatchObject({ status: "rejected", decisionNote: "Masih diperlukan" });
+    expect(exists(kept)).toBe(true);
+
+    const cancelReq = (await app.inject({ method: "DELETE", url: `/api/activities/${kept}`, headers: { cookie: piket } })).json().requestId;
+    const cancelled = await app.inject({ method: "POST", url: `/api/deletion-requests/${cancelReq}/cancel`, headers: { cookie: piket } });
+    expect(cancelled.json().item.status).toBe("cancelled");
+
+    // Data sudah hilang saat disetujui → gagal, bukan error server.
+    const failReq = (await app.inject({ method: "DELETE", url: `/api/activities/${kept}`, headers: { cookie: piket } })).json().requestId;
+    app.sqlite.prepare("DELETE FROM activity_reports WHERE id = ?").run(kept);
+    const failed = await app.inject({ method: "POST", url: `/api/deletion-requests/${failReq}/approve`, headers: { cookie: admin } });
+    expect(failed.statusCode).toBe(200);
+    expect(failed.json()).toMatchObject({ ok: false, status: "failed" });
+
+    const direct = await create(admin, "Uji hapus admin langsung");
+    const removed = await app.inject({ method: "DELETE", url: `/api/activities/${direct}`, headers: { cookie: admin } });
+    expect(removed.statusCode).toBe(200);
+    expect(exists(direct)).toBe(false);
+    const history = await app.inject({ method: "GET", url: "/api/deletion-requests?status=history", headers: { cookie: admin } });
+    const items = history.json().items as Array<{ entityId: string; status: string; entity: string }>;
+    expect(items.find((item) => item.entityId === direct)).toMatchObject({ status: "approved", entity: "activity" });
+    expect(items.some((item) => item.entityId === kept && item.status === "rejected")).toBe(true);
+  });
+});
+
+describe("Laporan Kegiatan — jenis kegiatan & divisi/unit", () => {
+  it("lets admin manage the lists and stores the choice on reports", async () => {
+    const admin = await loginCookie("admin", "Admin#12345");
+    const piket = await loginCookie("piket", "Demo#12345");
+    const options = await app.inject({ method: "GET", url: "/api/activity-options", headers: { cookie: piket } });
+    expect(options.statusCode).toBe(200);
+    expect(options.json().jenis.map((row: { name: string }) => row.name)).toContain("Patroli");
+    expect(options.json().divisi.map((row: { name: string }) => row.name)).toContain("Unit Samapta");
+
+    const denied = await app.inject({ method: "POST", url: "/api/activity-options", headers: { cookie: piket }, payload: { kind: "jenis", name: "X uji" } });
+    expect(denied.statusCode).toBe(403);
+    const added = await app.inject({ method: "POST", url: "/api/activity-options", headers: { cookie: admin }, payload: { kind: "jenis", name: "Razia Uji" } });
+    expect(added.statusCode).toBe(201);
+    const jenisId = added.json().item.id as string;
+    const dup = await app.inject({ method: "POST", url: "/api/activity-options", headers: { cookie: admin }, payload: { kind: "jenis", name: "razia uji" } });
+    expect(dup.statusCode).toBe(400);
+
+    const payload = { kegiatan: "Razia knalpot uji", lokasi: "Jl. Uji", tanggal: "2026-12-08", jamMulai: "20:00", jamSelesai: "22:00" };
+    const wrongKind = await app.inject({
+      method: "POST",
+      url: "/api/activities",
+      headers: { cookie: piket },
+      payload: { ...payload, jenisId: "divisi-samapta" }
+    });
+    expect(wrongKind.statusCode).toBe(400);
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/activities",
+      headers: { cookie: piket },
+      payload: { ...payload, jenisId, divisiId: "divisi-lantas" }
+    });
+    expect(created.statusCode).toBe(201);
+    const item = created.json().item as { id: string };
+    expect(created.json().item).toMatchObject({ jenisName: "Razia Uji", divisiName: "Unit Lantas" });
+
+    const renamed = await app.inject({ method: "PATCH", url: `/api/activity-options/${jenisId}`, headers: { cookie: admin }, payload: { name: "Razia Gabungan Uji" } });
+    expect(renamed.statusCode).toBe(200);
+    const filtered = await app.inject({ method: "GET", url: `/api/activities?jenisId=${jenisId}`, headers: { cookie: piket } });
+    expect(filtered.json().total).toBe(1);
+    expect(filtered.json().items[0].jenisName).toBe("Razia Gabungan Uji");
+
+    // Sudah dipakai → hanya dinonaktifkan; laporan lama tetap menampilkan nama.
+    const removed = await app.inject({ method: "DELETE", url: `/api/activity-options/${jenisId}`, headers: { cookie: admin } });
+    expect(removed.json()).toMatchObject({ ok: true, mode: "deactivated" });
+    const after = await app.inject({ method: "GET", url: "/api/activity-options", headers: { cookie: piket } });
+    expect(after.json().jenis.some((row: { id: string }) => row.id === jenisId)).toBe(false);
+    const old = await app.inject({ method: "GET", url: `/api/activities/${item.id}`, headers: { cookie: piket } });
+    expect(old.json().item.jenisName).toBe("Razia Gabungan Uji");
+    const keep = await app.inject({ method: "PUT", url: `/api/activities/${item.id}`, headers: { cookie: piket }, payload: { ...payload, jenisId } });
+    expect(keep.statusCode).toBe(200);
+    const reuse = await app.inject({ method: "POST", url: "/api/activities", headers: { cookie: piket }, payload: { ...payload, jenisId } });
+    expect(reuse.statusCode).toBe(400);
+
+    const pdf = await app.inject({ method: "GET", url: `/api/activities/report.pdf?from=2026-12-01&to=2026-12-31&foto=0&divisiId=divisi-lantas`, headers: { cookie: piket } });
+    expect(pdf.statusCode).toBe(200);
+    expect(pdf.rawPayload.subarray(0, 5).toString()).toBe("%PDF-");
+
+    const unused = await app.inject({ method: "POST", url: "/api/activity-options", headers: { cookie: admin }, payload: { kind: "divisi", name: "Unit Uji Kosong" } });
+    const hardDelete = await app.inject({ method: "DELETE", url: `/api/activity-options/${unused.json().item.id}`, headers: { cookie: admin } });
+    expect(hardDelete.json().mode).toBe("deleted");
+  });
+});
+
+describe("Laporan Kegiatan — cakupan wilayah", () => {
+  const now = new Date().toISOString();
+  const desa = [
+    ["cov-a", "Kp. Ujicoba Barat", "desa", "Kecuji"],
+    ["cov-b", "Tj. Ujicoba", "desa", "Kecuji"],
+    ["cov-c", "Kecuji", "kelurahan", "Kecuji"],
+    ["cov-d", "Poligon Ujicoba", "desa", "Kecuji"],
+    ["cov-e", "Belum Ujicoba", "desa", "Kecuji"],
+    ["cov-f", "Rawakidangan", "desa", "Kecuji"]
+  ];
+  const tilePng = () => sharp({ create: { width: 256, height: 256, channels: 3, background: { r: 200, g: 220, b: 200 } } }).png().toBuffer();
+
+  beforeAll(() => {
+    const insert = app.sqlite.prepare(
+      "INSERT INTO wilayah_desa (id, unit_id, key, name, jenis, kecamatan, source_name, synced_at) VALUES (?, 'unit_main', ?, ?, ?, ?, ?, ?)"
+    );
+    for (const [key, name, jenis, kecamatan] of desa) insert.run(randomUUID(), key, name, jenis, kecamatan, name, now);
+    const ring = [
+      [106.7, -6.0],
+      [106.71, -6.0],
+      [106.71, -6.01],
+      [106.7, -6.01],
+      [106.7, -6.0]
+    ];
+    app.sqlite
+      .prepare(
+        "INSERT INTO regions (id, unit_id, name, level, geojson, centroid_lat, centroid_lng, active, is_demo, version, created_at, updated_at) VALUES ('region-cov', 'unit_main', 'Poligon Ujicoba', 'kelurahan', ?, -6.005, 106.705, 1, 0, 1, ?, ?)"
+      )
+      .run(JSON.stringify({ type: "Polygon", coordinates: [ring] }), now, now);
+    app.sqlite.prepare("UPDATE wilayah_desa SET region_id = 'region-cov' WHERE key = 'cov-d'").run();
+  });
+
+  afterAll(() => {
+    app.sqlite.prepare("DELETE FROM wilayah_desa WHERE key LIKE 'cov-%'").run();
+    app.sqlite.prepare("DELETE FROM regions WHERE id = 'region-cov'").run();
+  });
+
+  it("maps activities to desa/kelurahan by name or boundary and exports a coverage PDF with a map", async () => {
+    const piket = await loginCookie("piket", "Demo#12345");
+    const base = { tanggal: "2031-01-10", jamMulai: "08:00", jamSelesai: "09:00", jenisId: "jenis-patroli" };
+    const reports = [
+      { kegiatan: "Patroli A", lokasi: "Pos ronda", namaDaerah: "Kampung Ujicoba Barat, Kec. Kecuji, Kabupaten Tangerang" },
+      { kegiatan: "Patroli B", lokasi: "Pantai Tanjung Ujicoba", lat: -6.1, lng: 106.8 },
+      { kegiatan: "Patroli C", lokasi: "Kantor kecamatan", namaDaerah: "Kec. Kecuji, Kabupaten Tangerang" },
+      { kegiatan: "Patroli D", lokasi: "Kantor Kel. Kecuji" },
+      { kegiatan: "Patroli E", lokasi: "Titik tanpa nama", lat: -6.005, lng: 106.705 },
+      // Alamat otomatis OSM menulis nama desa dengan spasi berbeda.
+      { kegiatan: "Patroli F", lokasi: "Pos", namaDaerah: "Jalan Uji, Rawa Kidangan, Kec. Kecuji, Kabupaten Tangerang" }
+    ];
+    for (const report of reports) {
+      const created = await app.inject({ method: "POST", url: "/api/activities", headers: { cookie: piket }, payload: { ...base, ...report } });
+      expect(created.statusCode).toBe(201);
+    }
+    {
+      const coverage = await app.inject({ method: "GET", url: "/api/activities/coverage?from=2031-01-01&to=2031-01-31", headers: { cookie: piket } });
+      expect(coverage.statusCode).toBe(200);
+      const body = coverage.json() as { total: number; mapped: number; areas: Array<{ key: string; count: number }> };
+      const count = (key: string) => body.areas.find((area) => area.key === `w:${key}`)?.count;
+      expect(body.total).toBe(6);
+      expect(count("cov-f")).toBe(1);
+      expect(count("cov-a")).toBe(1);
+      expect(count("cov-b")).toBe(1);
+      // Nama desa = nama kecamatan: "Kec. Kecuji" tidak dihitung, "Kel. Kecuji" dihitung.
+      expect(count("cov-c")).toBe(1);
+      expect(count("cov-d")).toBe(1);
+      expect(count("cov-e")).toBe(0);
+      expect(body.mapped).toBe(5);
+
+      const tile = await tilePng();
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(new Uint8Array(tile), { status: 200 }));
+      try {
+        const pdf = await app.inject({ method: "GET", url: "/api/activities/coverage.pdf?from=2031-01-01&to=2031-01-31", headers: { cookie: piket } });
+        expect(pdf.statusCode).toBe(200);
+        expect(pdf.rawPayload.subarray(0, 5).toString()).toBe("%PDF-");
+        expect(fetchSpy.mock.calls.some((call) => String(call[0]).includes("tile.openstreetmap.org"))).toBe(true);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+      const offline = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+      try {
+        const pdf = await app.inject({ method: "GET", url: "/api/activities/coverage.pdf?from=2031-01-01&to=2031-01-31", headers: { cookie: piket } });
+        expect(pdf.statusCode).toBe(200);
+      } finally {
+        offline.mockRestore();
+      }
+    }
+  });
+});
+
+describe("Laporan Kegiatan — jenis & divisi lebih dari satu", () => {
+  it("stores several jenis/divisi per report, filters by any of them and counts each in summaries", async () => {
+    const piket = await loginCookie("piket", "Demo#12345");
+    const payload = {
+      kegiatan: "Patroli gabungan sambang uji",
+      lokasi: "Desa uji ganda",
+      tanggal: "2032-02-02",
+      jamMulai: "08:00",
+      jamSelesai: "10:00",
+      jenisIds: ["jenis-patroli", "jenis-sambang", "jenis-patroli"],
+      divisiIds: ["divisi-samapta", "divisi-binmas"]
+    };
+    const created = await app.inject({ method: "POST", url: "/api/activities", headers: { cookie: piket }, payload });
+    expect(created.statusCode).toBe(201);
+    const item = created.json().item as { id: string };
+    expect(created.json().item).toMatchObject({
+      jenisIds: ["jenis-patroli", "jenis-sambang"],
+      jenisNames: ["Patroli", "Sambang / DDS"],
+      divisiNames: ["Unit Samapta", "Unit Binmas"],
+      jenisName: "Patroli, Sambang / DDS"
+    });
+    for (const jenisId of ["jenis-patroli", "jenis-sambang"]) {
+      const list = await app.inject({ method: "GET", url: `/api/activities?from=2032-02-01&to=2032-02-28&jenisId=${jenisId}`, headers: { cookie: piket } });
+      expect(list.json().total).toBe(1);
+    }
+    const byDivisi = await app.inject({ method: "GET", url: "/api/activities?from=2032-02-01&to=2032-02-28&divisiId=divisi-binmas", headers: { cookie: piket } });
+    expect(byDivisi.json().total).toBe(1);
+    const search = await app.inject({ method: "GET", url: "/api/activities?from=2032-02-01&to=2032-02-28&q=Sambang%20%2F%20DDS", headers: { cookie: piket } });
+    expect(search.json().total).toBe(1);
+
+    const tooMany = await app.inject({
+      method: "PUT",
+      url: `/api/activities/${item.id}`,
+      headers: { cookie: piket },
+      payload: { ...payload, jenisIds: Array.from({ length: 11 }, (_, index) => `jenis-${index}`) }
+    });
+    expect(tooMany.statusCode).toBe(400);
+    const wrongKind = await app.inject({
+      method: "PUT",
+      url: `/api/activities/${item.id}`,
+      headers: { cookie: piket },
+      payload: { ...payload, divisiIds: ["divisi-samapta", "jenis-apel"] }
+    });
+    expect(wrongKind.statusCode).toBe(400);
+    const reduced = await app.inject({
+      method: "PUT",
+      url: `/api/activities/${item.id}`,
+      headers: { cookie: piket },
+      payload: { ...payload, jenisIds: ["jenis-sambang"], divisiIds: [] }
+    });
+    expect(reduced.json().item).toMatchObject({ jenisNames: ["Sambang / DDS"], divisiNames: [], divisiName: null });
+
+    await app.inject({ method: "PUT", url: `/api/activities/${item.id}`, headers: { cookie: piket }, payload });
+    const coverage = await app.inject({ method: "GET", url: "/api/activities/coverage?from=2032-02-01&to=2032-02-28", headers: { cookie: piket } });
+    expect(coverage.json().total).toBe(1);
+    const recap = await app.inject({ method: "GET", url: "/api/activities/report.pdf?from=2032-02-01&to=2032-02-28&foto=0", headers: { cookie: piket } });
+    expect(recap.statusCode).toBe(200);
+    const options = await app.inject({ method: "GET", url: "/api/activity-options", headers: { cookie: piket } });
+    expect(options.json().jenis.find((row: { id: string }) => row.id === "jenis-sambang").used).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe("Laporan Kegiatan — nama daerah otomatis dari koordinat", () => {
+  it("formats an Indonesian address from OpenStreetMap, caches it and fails gracefully offline", async () => {
+    const piket = await loginCookie("piket", "Demo#12345");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({
+        display_name: "fallback",
+        address: {
+          road: "Jalan Raya Kampung Melayu",
+          village: "Kampung Melayu Timur",
+          city_district: "Teluknaga",
+          county: "Kabupaten Tangerang",
+          state: "Banten",
+          postcode: "15510"
+        }
+      })
+    );
+    try {
+      const body = { lat: -6.068411, lng: 106.646751 };
+      const first = await app.inject({ method: "POST", url: "/api/activities/reverse-geocode", headers: { cookie: piket }, payload: body });
+      expect(first.statusCode).toBe(200);
+      expect(first.json().namaDaerah).toBe(
+        "Jalan Raya Kampung Melayu, Kampung Melayu Timur, Kec. Teluknaga, Kabupaten Tangerang, Banten 15510"
+      );
+      const call = String(fetchSpy.mock.calls[0]?.[0]);
+      expect(call).toContain("nominatim.openstreetmap.org/reverse");
+      expect(call).toContain("accept-language=id");
+      const again = await app.inject({ method: "POST", url: "/api/activities/reverse-geocode", headers: { cookie: piket }, payload: body });
+      expect(again.json().namaDaerah).toBe(first.json().namaDaerah);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    const offline = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+    try {
+      const failed = await app.inject({
+        method: "POST",
+        url: "/api/activities/reverse-geocode",
+        headers: { cookie: piket },
+        payload: { lat: -6.1, lng: 106.7 }
+      });
+      expect(failed.statusCode).toBe(404);
+    } finally {
+      offline.mockRestore();
+    }
+    const invalid = await app.inject({ method: "POST", url: "/api/activities/reverse-geocode", headers: { cookie: piket }, payload: { lat: 200, lng: 0 } });
+    expect(invalid.statusCode).toBe(400);
+  });
+});
+
+describe("Laporan Kegiatan — role yang boleh mengedit semua laporan", () => {
+  it("lets admin allow chosen roles to edit reports made by others", async () => {
+    const admin = await loginCookie("admin", "Admin#12345");
+    const piket = await loginCookie("piket", "Demo#12345");
+    const kapolsek = await loginCookie("kapolsek", "Demo#12345");
+    const payload = { kegiatan: "Laporan milik piket", lokasi: "Lokasi uji", tanggal: "2026-12-08", jamMulai: "18:00", jamSelesai: "19:15" };
+    const created = await app.inject({ method: "POST", url: "/api/activities", headers: { cookie: piket }, payload });
+    const id = created.json().item.id as string;
+
+    const before = await app.inject({ method: "GET", url: `/api/activities/${id}`, headers: { cookie: kapolsek } });
+    expect(before.json().item.canEdit).toBe(false);
+    const denied = await app.inject({ method: "PUT", url: `/api/activities/${id}`, headers: { cookie: kapolsek }, payload });
+    expect(denied.statusCode).toBe(403);
+
+    const allow = await app.inject({ method: "PATCH", url: "/api/settings", headers: { cookie: admin }, payload: { activity_edit_roles: ["kapolsek"] } });
+    expect(allow.statusCode).toBe(200);
+    expect(allow.json().settings.activityEditRoles).toEqual(["admin", "kapolsek"]);
+    const after = await app.inject({ method: "GET", url: `/api/activities?q=Laporan%20milik%20piket`, headers: { cookie: kapolsek } });
+    expect(after.json().items[0].canEdit).toBe(true);
+    const edited = await app.inject({
+      method: "PUT",
+      url: `/api/activities/${id}`,
+      headers: { cookie: kapolsek },
+      payload: { ...payload, detail: "Dilengkapi Kapolsek" }
+    });
+    expect(edited.statusCode).toBe(200);
+    expect(edited.json().item.detail).toBe("Dilengkapi Kapolsek");
+    // Hapus tetap lewat persetujuan admin.
+    const removal = await app.inject({ method: "DELETE", url: `/api/activities/${id}`, headers: { cookie: kapolsek } });
+    expect(removal.statusCode).toBe(202);
+    await app.inject({ method: "POST", url: `/api/deletion-requests/${removal.json().requestId}/cancel`, headers: { cookie: kapolsek } });
+
+    await app.inject({ method: "PATCH", url: "/api/settings", headers: { cookie: admin }, payload: { activity_edit_roles: [] } });
+    const revoked = await app.inject({ method: "PUT", url: `/api/activities/${id}`, headers: { cookie: kapolsek }, payload });
+    expect(revoked.statusCode).toBe(403);
   });
 });

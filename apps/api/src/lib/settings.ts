@@ -29,12 +29,16 @@ export interface UnitSettings {
   operatorMode: boolean;
   /** Dalam mode aduan langsung: kirim balasan otomatis "aduan diterima" untuk aduan baru. */
   operatorAutoAck: boolean;
+  /** Kapolsek ikut berwenang menyetujui permintaan hapus data (admin selalu berwenang). */
+  deletionKapolsekApprove: boolean;
   /** Lama blokir otomatis (hari); 0 = sampai dibuka admin. */
   emergencySpamBlockDays: number;
   /** Role yang boleh melihat nomor telepon pelapor (admin selalu boleh). */
   phoneViewRoles: Role[];
   /** Role yang boleh membuka menu Laporan Kegiatan (admin selalu boleh). */
   activityReportRoles: Role[];
+  /** Role yang boleh mengubah/mengajukan hapus SEMUA laporan kegiatan (admin & pembuat selalu boleh). */
+  activityEditRoles: Role[];
   /** Menu yang disembunyikan admin per role. */
   menuHidden: MenuHidden;
 }
@@ -60,9 +64,11 @@ export function defaultsFromConfig(config: AppConfig): UnitSettings {
     emergencyAutoForward: true,
     operatorMode: false,
     operatorAutoAck: true,
+    deletionKapolsekApprove: false,
     emergencySpamBlockDays: 7,
     phoneViewRoles: ["admin", "kapolsek", "pawas", "piket", "urc"],
     activityReportRoles: [...ROLES],
+    activityEditRoles: [],
     menuHidden: {}
   };
 }
@@ -96,8 +102,10 @@ export function readSettings(db: Db, config: AppConfig): UnitSettings {
     else if (key === "emergency_auto_forward") result.emergencyAutoForward = row.value !== "false";
     else if (key === "operator_mode") result.operatorMode = row.value === "true";
     else if (key === "operator_auto_ack") result.operatorAutoAck = row.value !== "false";
+    else if (key === "deletion_kapolsek_approve") result.deletionKapolsekApprove = row.value === "true";
     else if (key === "phone_view_roles") result.phoneViewRoles = sanitizePhoneRoles(row.value);
     else if (key === "activity_report_roles") result.activityReportRoles = sanitizePhoneRoles(row.value);
+    else if (key === "activity_edit_roles") result.activityEditRoles = sanitizePhoneRoles(row.value);
     else if (key === "emergency_spam_block_days") {
       const days = Number(row.value);
       if (Number.isFinite(days) && days >= 0) result.emergencySpamBlockDays = Math.floor(days);

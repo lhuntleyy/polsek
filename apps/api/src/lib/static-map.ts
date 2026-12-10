@@ -62,23 +62,27 @@ function markerSvg(): Buffer {
   </svg>`);
 }
 
+const ATTRIBUTION_WIDTH = 196;
+
+function attributionSvg(width: number, height: number): Buffer {
+  return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+    <rect x="${width - ATTRIBUTION_WIDTH}" y="${height - 20}" width="${ATTRIBUTION_WIDTH}" height="20" fill="rgba(255,255,255,0.8)"/>
+    <text x="${width - 8}" y="${height - 6}" font-family="sans-serif" font-size="12" text-anchor="end" fill="#333">© OpenStreetMap contributors</text>
+  </svg>`);
+}
+
 /**
- * Gambar peta jalan (PNG) berpusat di koordinat dengan penanda lokasi.
+ * Susun tile peta untuk area piksel dunia [left, top, width, height] pada zoom tertentu.
  * Mengembalikan null bila semua tile gagal diambil (mis. server offline).
  */
-export async function renderStaticMap(
+async function composeTiles(
   app: FastifyInstance,
-  lat: number,
-  lng: number,
-  options: { width?: number; height?: number; zoom?: number } = {}
+  zoom: number,
+  left: number,
+  top: number,
+  width: number,
+  height: number
 ): Promise<Buffer | null> {
-  const width = options.width ?? 800;
-  const height = options.height ?? 400;
-  const zoom = options.zoom ?? 16;
-  const centerX = lngToTileX(lng, zoom) * TILE;
-  const centerY = latToTileY(lat, zoom) * TILE;
-  const left = centerX - width / 2;
-  const top = centerY - height / 2;
   const firstX = Math.floor(left / TILE);
   const firstY = Math.floor(top / TILE);
   const lastX = Math.floor((left + width - 1) / TILE);
@@ -102,22 +106,133 @@ export async function renderStaticMap(
 
   // Tile di tepi bisa keluar kanvas: komposit di kanvas besar lalu potong.
   const pad = TILE;
-  const canvas = sharp({
+  const base = await sharp({
     create: { width: width + pad * 2, height: height + pad * 2, channels: 3, background: { r: 235, g: 235, b: 230 } }
-  });
-  const base = await canvas
+  })
     .composite(tiles.map((tile) => ({ ...tile, left: (tile.left ?? 0) + pad, top: (tile.top ?? 0) + pad })))
     .png()
     .toBuffer();
-  const attribution = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
-    <rect x="${width - 196}" y="${height - 20}" width="196" height="20" fill="rgba(255,255,255,0.8)"/>
-    <text x="${width - 8}" y="${height - 6}" font-family="sans-serif" font-size="12" text-anchor="end" fill="#333">© OpenStreetMap contributors</text>
-  </svg>`);
+  return sharp(base).extract({ left: pad, top: pad, width, height }).png().toBuffer();
+}
+
+/**
+ * Gambar peta jalan (PNG) berpusat di koordinat dengan penanda lokasi.
+ * Mengembalikan null bila semua tile gagal diambil (mis. server offline).
+ */
+export async function renderStaticMap(
+  app: FastifyInstance,
+  lat: number,
+  lng: number,
+  options: { width?: number; height?: number; zoom?: number } = {}
+): Promise<Buffer | null> {
+  const width = options.width ?? 800;
+  const height = options.height ?? 400;
+  const zoom = options.zoom ?? 16;
+  const centerX = lngToTileX(lng, zoom) * TILE;
+  const centerY = latToTileY(lat, zoom) * TILE;
+  const base = await composeTiles(app, zoom, centerX - width / 2, centerY - height / 2, width, height);
+  if (!base) return null;
   return sharp(base)
-    .extract({ left: pad, top: pad, width, height })
     .composite([
       { input: markerSvg(), left: Math.round(width / 2 - 22), top: Math.round(height / 2 - 54) },
-      { input: attribution, left: 0, top: 0 }
+      { input: attributionSvg(width, height), left: 0, top: 0 }
+    ])
+    .png()
+    .toBuffer();
+}
+
+export interface MapPoint {
+  lat: number;
+  lng: number;
+  /** Warna isi titik (hex). */
+  color: string;
+}
+
+export interface MapArea {
+  geometry: { type: "Polygon" | "MultiPolygon"; coordinates: unknown };
+  fill: string;
+  stroke: string;
+  /** Label nama wilayah di tengah poligon (opsional). */
+  label?: string;
+  center?: { lat: number; lng: number };
+}
+
+function ringsOf(geometry: MapArea["geometry"]): number[][][] {
+  const polygons = (geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates) as number[][][][];
+  return polygons.flat();
+}
+
+function escapeXml(value: string): string {
+  return value.replace(/[<>&"']/g, (char) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" })[char] ?? char);
+}
+
+/**
+ * Peta sebaran: banyak titik (+ poligon wilayah opsional), zoom otomatis agar
+ * semua muat. Null bila tidak ada titik/wilayah atau tile gagal dimuat.
+ */
+export async function renderPointsMap(
+  app: FastifyInstance,
+  points: MapPoint[],
+  areas: MapArea[] = [],
+  options: { width?: number; height?: number; maxZoom?: number } = {}
+): Promise<Buffer | null> {
+  const width = options.width ?? 1200;
+  const height = options.height ?? 760;
+  const coords: Array<[number, number]> = points.map((p) => [p.lng, p.lat]);
+  for (const area of areas) for (const ring of ringsOf(area.geometry)) for (const c of ring) coords.push([c[0] ?? 0, c[1] ?? 0]);
+  const valid = coords.filter(([lng, lat]) => Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) < 85);
+  if (valid.length === 0) return null;
+
+  const lats = valid.map(([, lat]) => lat);
+  const lngs = valid.map(([lng]) => lng);
+  const minLat = Math.min(...lats);
+  const maxLat = Math.max(...lats);
+  const minLng = Math.min(...lngs);
+  const maxLng = Math.max(...lngs);
+  const margin = 60;
+  const maxZoom = options.maxZoom ?? 16;
+  let zoom = 3;
+  for (let z = maxZoom; z >= 3; z -= 1) {
+    const spanX = (lngToTileX(maxLng, z) - lngToTileX(minLng, z)) * TILE;
+    const spanY = (latToTileY(minLat, z) - latToTileY(maxLat, z)) * TILE;
+    if (spanX <= width - margin * 2 && spanY <= height - margin * 2) {
+      zoom = z;
+      break;
+    }
+  }
+  const centerX = ((lngToTileX(minLng, zoom) + lngToTileX(maxLng, zoom)) / 2) * TILE;
+  const centerY = ((latToTileY(maxLat, zoom) + latToTileY(minLat, zoom)) / 2) * TILE;
+  const left = centerX - width / 2;
+  const top = centerY - height / 2;
+  const base = await composeTiles(app, zoom, left, top, width, height);
+  if (!base) return null;
+
+  const px = (lng: number, lat: number) =>
+    [(lngToTileX(lng, zoom) * TILE - left).toFixed(1), (latToTileY(lat, zoom) * TILE - top).toFixed(1)] as const;
+  const shapes: string[] = [];
+  for (const area of areas) {
+    const d = ringsOf(area.geometry)
+      .map((ring) => `M${ring.map((c) => px(c[0] ?? 0, c[1] ?? 0).join(",")).join("L")}Z`)
+      .join(" ");
+    shapes.push(`<path d="${d}" fill="${area.fill}" stroke="${area.stroke}" stroke-width="2" fill-rule="evenodd"/>`);
+  }
+  for (const area of areas) {
+    if (!area.label || !area.center) continue;
+    const [x, y] = px(area.center.lng, area.center.lat);
+    shapes.push(
+      `<text x="${x}" y="${y}" font-family="sans-serif" font-size="15" font-weight="bold" text-anchor="middle" fill="#1f2937" stroke="#ffffff" stroke-width="4" paint-order="stroke">${escapeXml(area.label)}</text>`
+    );
+  }
+  const radius = points.length > 150 ? 6 : 8;
+  for (const point of points) {
+    const [x, y] = px(point.lng, point.lat);
+    shapes.push(`<circle cx="${x}" cy="${y}" r="${radius}" fill="${point.color}" fill-opacity="0.9" stroke="#ffffff" stroke-width="2.5"/>`);
+  }
+  const overlay = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">${shapes.join("")}</svg>`);
+  return sharp(base)
+    .composite([
+      { input: overlay, left: 0, top: 0 },
+      { input: attributionSvg(width, height), left: 0, top: 0 }
     ])
     .png()
     .toBuffer();

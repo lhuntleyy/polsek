@@ -287,3 +287,12 @@ export function classifyLocation(
     reason: "outside_wilkum"
   };
 }
+
+/** Apakah titik berada di dalam poligon (tanpa buffer perbatasan). */
+export function pointInGeometry(target: { lat: number; lng: number }, geometry: GeoPolygon): boolean {
+  try {
+    return booleanPointInPolygon(point([target.lng, target.lat]), toFeature(geometry));
+  } catch {
+    return false;
+  }
+}

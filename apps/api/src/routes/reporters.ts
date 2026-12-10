@@ -9,6 +9,7 @@ import { conflict, forbidden, notFound } from "../lib/errors.js";
 import { removeFile } from "../lib/media.js";
 import { canViewReporterPhone, readSettings } from "../lib/settings.js";
 import { phoneJid } from "../lib/wa-status.js";
+import { registerDeletionHandler, submitDeletion } from "../lib/deletion.js";
 
 export function registerReporterRoutes(app: FastifyInstance): void {
   app.get(
@@ -168,13 +169,16 @@ export function registerReporterRoutes(app: FastifyInstance): void {
    * WhatsApp yang tersimpan untuk nomor itu. Tidak bisa dibatalkan. Jejak di
    * audit log tetap ada (tanpa nomor telepon) sebagai bukti penghapusan.
    */
-  app.delete(
-    "/api/reporters/:id",
-    { preHandler: app.requireRole("admin") },
-    async (request) => {
-      const user = request.user;
-      if (!user) throw notFound("Sesi tidak ditemukan");
-      const { id } = request.params as { id: string };
+  registerDeletionHandler(app, "reporter", {
+    describe: (id) => {
+      const row = app.sqlite
+        .prepare("SELECT name, (SELECT COUNT(*) FROM tickets t WHERE t.reporter_id = r.id) AS tickets FROM reporters r WHERE unit_id = ? AND id = ?")
+        .get(DEFAULT_UNIT_ID, id) as { name: string | null; tickets: number } | undefined;
+      return row ? `Pelapor ${row.name || "tanpa nama"} (${row.tickets} aduan)` : null;
+    },
+    perform: async (id, context) => {
+      const user = context.actor;
+      const request = { ip: context.ip, headers: { "user-agent": context.userAgent ?? undefined } };
       const existing = app.db
         .select()
         .from(reporters)
@@ -254,5 +258,11 @@ export function registerReporterRoutes(app: FastifyInstance): void {
       }
       return { ok: true, tickets: ticketIds.length, media: mediaFiles.length };
     }
-  );
+  });
+
+  app.delete("/api/reporters/:id", { preHandler: app.requireRole("admin") }, async (request, reply) => {
+    if (!request.user) throw notFound("Sesi tidak ditemukan");
+    const { id } = request.params as { id: string };
+    return submitDeletion(app, request, reply, "reporter", id);
+  });
 }

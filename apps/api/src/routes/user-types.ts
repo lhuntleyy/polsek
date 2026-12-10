@@ -6,6 +6,7 @@ import { DEFAULT_UNIT_ID } from "../lib/constants.js";
 import { badRequest, notFound } from "../lib/errors.js";
 import { readSettings, writeSettings } from "../lib/settings.js";
 import { getUserType, listUserTypes, userTypeDto, userTypeIdFromName } from "../lib/user-types.js";
+import { registerDeletionHandler, submitDeletion } from "../lib/deletion.js";
 
 const createSchema = z.object({
   name: z.string().trim().min(2, "Nama jenis user minimal 2 karakter").max(60),
@@ -125,36 +126,47 @@ export function registerUserTypeRoutes(app: FastifyInstance): void {
     return { item: updated ? userTypeDto(updated) : null };
   });
 
-  app.delete("/api/user-types/:id", { preHandler: app.requireRole("admin") }, async (request) => {
-    const user = request.user;
-    if (!user) throw notFound("Sesi tidak ditemukan");
+  registerDeletionHandler(app, "user_type", {
+    describe: (id) => {
+      const type = listUserTypes(app).find((row) => row.id === id);
+      return type ? `Jenis user ${type.name}` : null;
+    },
+    perform: async (id, context) => {
+      const user = context.actor;
+      const request = { ip: context.ip, headers: { "user-agent": context.userAgent ?? undefined } };
+      const type = listUserTypes(app).find((row) => row.id === id);
+      if (!type) throw notFound("Jenis user tidak ditemukan");
+      if (id === "admin") throw badRequest("Jenis Admin tidak bisa dihapus.");
+      const used = app.sqlite
+        .prepare("SELECT COUNT(*) AS n FROM officers WHERE unit_id = ? AND COALESCE(user_type_id, role) = ?")
+        .get(DEFAULT_UNIT_ID, id) as { n: number };
+      if (used.n > 0) {
+        throw badRequest(`Masih dipakai ${used.n} petugas. Pindahkan petugas ke jenis user lain dulu.`);
+      }
+      app.sqlite.prepare("DELETE FROM user_types WHERE id = ?").run(id);
+      const settings = readSettings(app.db, app.config);
+      if (settings.menuHidden[id]) {
+        const next = { ...settings.menuHidden };
+        delete next[id];
+        writeSettings(app.db, { menu_hidden: sanitizeMenuHidden(next) as Record<string, MenuId[]> }, user.id);
+      }
+      writeAudit(app.db, {
+        unitId: DEFAULT_UNIT_ID,
+        actorId: user.id,
+        action: "user_type.delete",
+        entity: "user_type",
+        entityId: id,
+        meta: { name: type.name },
+        ip: request.ip,
+        userAgent: request.headers["user-agent"] ?? null
+      });
+      return { ok: true };
+    }
+  });
+
+  app.delete("/api/user-types/:id", { preHandler: app.requireRole("admin") }, async (request, reply) => {
+    if (!request.user) throw notFound("Sesi tidak ditemukan");
     const { id } = request.params as { id: string };
-    const type = listUserTypes(app).find((row) => row.id === id);
-    if (!type) throw notFound("Jenis user tidak ditemukan");
-    if (id === "admin") throw badRequest("Jenis Admin tidak bisa dihapus.");
-    const used = app.sqlite
-      .prepare("SELECT COUNT(*) AS n FROM officers WHERE unit_id = ? AND COALESCE(user_type_id, role) = ?")
-      .get(DEFAULT_UNIT_ID, id) as { n: number };
-    if (used.n > 0) {
-      throw badRequest(`Masih dipakai ${used.n} petugas. Pindahkan petugas ke jenis user lain dulu.`);
-    }
-    app.sqlite.prepare("DELETE FROM user_types WHERE id = ?").run(id);
-    const settings = readSettings(app.db, app.config);
-    if (settings.menuHidden[id]) {
-      const next = { ...settings.menuHidden };
-      delete next[id];
-      writeSettings(app.db, { menu_hidden: sanitizeMenuHidden(next) as Record<string, MenuId[]> }, user.id);
-    }
-    writeAudit(app.db, {
-      unitId: DEFAULT_UNIT_ID,
-      actorId: user.id,
-      action: "user_type.delete",
-      entity: "user_type",
-      entityId: id,
-      meta: { name: type.name },
-      ip: request.ip,
-      userAgent: request.headers["user-agent"] ?? null
-    });
-    return { ok: true };
+    return submitDeletion(app, request, reply, "user_type", id);
   });
 }

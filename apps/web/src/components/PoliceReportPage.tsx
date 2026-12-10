@@ -131,7 +131,8 @@ export function PoliceReportPage({ role, regions, onToast }: PoliceReportPagePro
         <ReportList
           regions={regions}
           canEdit={canEdit}
-          canDelete={isAdmin}
+          canDelete={canEdit}
+          isAdmin={isAdmin}
           onOpen={(id) => setMode({ kind: "view", id })}
           onEdit={(id) => setMode({ kind: "edit", id })}
           onToast={onToast}
@@ -176,6 +177,7 @@ function ReportList({
   regions,
   canEdit,
   canDelete,
+  isAdmin,
   onOpen,
   onEdit,
   onToast
@@ -183,6 +185,7 @@ function ReportList({
   regions: Region[];
   canEdit: boolean;
   canDelete: boolean;
+  isAdmin: boolean;
   onOpen: (id: string) => void;
   onEdit: (id: string) => void;
   onToast: Toast;
@@ -209,18 +212,34 @@ function ReportList({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search]);
 
+  /** Admin menghapus langsung; pawas/piket mengajukan permintaan yang harus disetujui. */
   async function remove(item: PoliceReportSummary) {
-    const answer = window.prompt(
-      `Hapus permanen LP ${item.reportNo}?\nData LP tidak bisa dikembalikan.\n\nKetik HAPUS untuk melanjutkan.`,
-      ""
-    );
-    if (answer === null) return;
-    if (answer.trim().toUpperCase() !== "HAPUS") {
-      onToast({ title: "Penghapusan dibatalkan", message: "Konfirmasi tidak sesuai.", type: "info" });
-      return;
+    let reason: string | undefined;
+    if (isAdmin) {
+      const answer = window.prompt(
+        `Hapus permanen LP ${item.reportNo}?\nData LP tidak bisa dikembalikan.\n\nKetik HAPUS untuk melanjutkan.`,
+        ""
+      );
+      if (answer === null) return;
+      if (answer.trim().toUpperCase() !== "HAPUS") {
+        onToast({ title: "Penghapusan dibatalkan", message: "Konfirmasi tidak sesuai.", type: "info" });
+        return;
+      }
+    } else {
+      const answer = window.prompt(
+        `Ajukan penghapusan LP ${item.reportNo}?\nLP baru terhapus setelah disetujui admin.\n\nTulis alasan penghapusan:`,
+        ""
+      );
+      if (answer === null) return;
+      reason = answer.trim() || undefined;
     }
     try {
-      await api.deletePoliceReport(item.id);
+      const result = await api.deletePoliceReport(item.id, reason);
+      if (result.pending) {
+        onToast({ title: "Menunggu persetujuan", message: result.message ?? "Permintaan hapus dikirim ke admin.", type: "info" });
+        void load();
+        return;
+      }
       setItems((previous) => previous.filter((row) => row.id !== item.id));
       onToast({ title: "LP dihapus", message: item.reportNo, type: "success" });
     } catch (cause) {
@@ -301,10 +320,15 @@ function ReportList({
                           <Pencil size={12} /> Edit
                         </button>
                       ) : null}
-                      {canDelete ? (
+                      {item.deletionPending ? (
+                        <span className="del-status is-pending" title={`Diajukan ${item.deletionPending.requestedBy ?? "petugas"}`}>
+                          Menunggu hapus
+                        </span>
+                      ) : canDelete ? (
                         <button
                           className="filter-btn btn-danger-ghost"
                           type="button"
+                          title={isAdmin ? "Hapus LP" : "Ajukan hapus (perlu persetujuan admin)"}
                           onClick={() => void remove(item)}
                         >
                           <Trash2 size={12} />

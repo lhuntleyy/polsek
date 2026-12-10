@@ -38,6 +38,21 @@ export interface ActivityReportRow {
   nama_daerah: string | null;
   link_maps: string | null;
   personel_json: string;
+  /** Kolom lama (pilihan pertama); sumber utama = activity_report_options. */
+  jenis_id: string | null;
+  divisi_id: string | null;
+  /** Hasil SELECT mentah (dipisah \x1f), diisi ke daftar di bawah oleh hydrateReport. */
+  jenis_ids_raw?: string | null;
+  jenis_names_raw?: string | null;
+  divisi_ids_raw?: string | null;
+  divisi_names_raw?: string | null;
+  jenis_ids: string[];
+  jenis_names: string[];
+  divisi_ids: string[];
+  divisi_names: string[];
+  /** Nama digabung "A, B" untuk tampilan/PDF (null bila kosong). */
+  jenis_name: string | null;
+  divisi_name: string | null;
   detail: string;
   is_demo: number;
   created_by: string | null;
@@ -46,6 +61,44 @@ export interface ActivityReportRow {
   creator_name: string | null;
   creator_rank: string | null;
   creator_role: string | null;
+}
+
+export const OPTION_SEPARATOR = "\u001f";
+
+/** Kolom SELECT daftar jenis & divisi per laporan (urut sesuai pilihan). Butuh alias tabel "r". */
+export const REPORT_OPTION_COLUMNS = (["jenis", "divisi"] as const)
+  .map(
+    (kind) => `(SELECT group_concat(option_id, char(31)) FROM (SELECT x.option_id FROM activity_report_options x
+        WHERE x.report_id = r.id AND x.kind = '${kind}' ORDER BY x.sort_order)) AS ${kind}_ids_raw,
+      (SELECT group_concat(name, char(31)) FROM (SELECT o.name FROM activity_report_options x JOIN activity_options o ON o.id = x.option_id
+        WHERE x.report_id = r.id AND x.kind = '${kind}' ORDER BY x.sort_order)) AS ${kind}_names_raw`
+  )
+  .join(",\n      ");
+
+function splitRaw(value: string | null | undefined): string[] {
+  return value ? value.split(OPTION_SEPARATOR).filter(Boolean) : [];
+}
+
+/** Isi daftar jenis/divisi dari kolom mentah hasil SELECT. */
+export function hydrateReport<T extends ActivityReportRow>(row: T): T {
+  row.jenis_ids = splitRaw(row.jenis_ids_raw);
+  row.jenis_names = splitRaw(row.jenis_names_raw);
+  row.divisi_ids = splitRaw(row.divisi_ids_raw);
+  row.divisi_names = splitRaw(row.divisi_names_raw);
+  row.jenis_name = row.jenis_names.length ? row.jenis_names.join(", ") : null;
+  row.divisi_name = row.divisi_names.length ? row.divisi_names.join(", ") : null;
+  return row;
+}
+
+/** Simpan pilihan jenis & divisi laporan (menimpa pilihan lama). Panggil di dalam transaksi. */
+export function saveReportOptions(app: FastifyInstance, reportId: string, jenisIds: string[], divisiIds: string[]): void {
+  app.sqlite.prepare("DELETE FROM activity_report_options WHERE report_id = ?").run(reportId);
+  const insert = app.sqlite.prepare("INSERT OR IGNORE INTO activity_report_options (report_id, option_id, kind, sort_order) VALUES (?, ?, ?, ?)");
+  jenisIds.forEach((id, index) => insert.run(reportId, id, "jenis", index));
+  divisiIds.forEach((id, index) => insert.run(reportId, id, "divisi", index));
+  app.sqlite
+    .prepare("UPDATE activity_reports SET jenis_id = ?, divisi_id = ? WHERE id = ?")
+    .run(jenisIds[0] ?? null, divisiIds[0] ?? null, reportId);
 }
 
 export function photoDto(row: ActivityPhotoRow) {
@@ -168,9 +221,14 @@ const DEMO_ITEMS: Array<{
   /** Titik perkiraan (demo) di sekitar Teluknaga & alamat umum. */
   pos?: [number, number, string];
   personel?: string[];
+  /** Id bawaan dari migrasi 0021 (diabaikan bila sudah dihapus admin). */
+  jenis?: string | string[];
+  divisi?: string | string[];
 }> = [
   {
     kegiatan: "Patroli dialogis malam hari",
+    jenis: "jenis-patroli",
+    divisi: "divisi-samapta",
     personel: ["KANIT SAMAPTA POLSEK TELUKNAGA", "BRIPKA (ANGGOTA SAMAPTA)", "BRIGADIR (ANGGOTA SAMAPTA)"],
     pos: [-6.0712, 106.6411, "Kp. Melayu Barat, Kec. Teluknaga, Kabupaten Tangerang, Banten"],
     jam: ["21:00", "23:30"],
@@ -183,6 +241,8 @@ const DEMO_ITEMS: Array<{
   },
   {
     kegiatan: "Pengaturan lalu lintas pagi",
+    jenis: "jenis-gatur",
+    divisi: "divisi-lantas",
     pos: [-6.0835, 106.6382, "Jl. Raya Teluknaga, Kec. Teluknaga, Kabupaten Tangerang, Banten"],
     jam: ["06:30", "08:00"],
     lokasi: "Simpang Jl. Raya Teluknaga",
@@ -194,6 +254,8 @@ const DEMO_ITEMS: Array<{
   },
   {
     kegiatan: "Sambang Bhabinkamtibmas ke kantor desa",
+    jenis: "jenis-sambang",
+    divisi: "divisi-binmas",
     personel: ["BHABINKAMTIBMAS DESA LEMO"],
     pos: [-6.0428, 106.665, "Desa Lemo, Kec. Teluknaga, Kabupaten Tangerang, Banten"],
     jam: ["09:00", "11:00"],
@@ -206,6 +268,8 @@ const DEMO_ITEMS: Array<{
   },
   {
     kegiatan: "Penyuluhan bahaya narkoba",
+    jenis: "jenis-penyuluhan",
+    divisi: "divisi-binmas",
     personel: ["KANIT BINMAS POLSEK TELUKNAGA", "ANGGOTA UNIT BINMAS", "ANGGOTA UNIT RESKRIM"],
     pos: [-6.079, 106.6455, "Kec. Teluknaga, Kabupaten Tangerang, Banten"],
     jam: ["08:00", "10:30"],
@@ -218,6 +282,8 @@ const DEMO_ITEMS: Array<{
   },
   {
     kegiatan: "Pengamanan ibadah Minggu",
+    jenis: "jenis-pam",
+    divisi: "divisi-samapta",
     personel: ["PAMAPTA POLSEK TELUKNAGA", "ANGGOTA SAMAPTA (2 PERSONEL)"],
     pos: [-6.068, 106.647, "Kp. Melayu Timur, Kec. Teluknaga, Kabupaten Tangerang, Banten"],
     jam: ["07:00", "10:00"],
@@ -229,6 +295,8 @@ const DEMO_ITEMS: Array<{
   },
   {
     kegiatan: "Jumat Curhat bersama warga",
+    jenis: ["jenis-curhat", "jenis-sambang"],
+    divisi: ["divisi-pimpinan", "divisi-binmas"],
     personel: ["KAPOLSEK TELUKNAGA", "KANIT BINMAS", "BHABINKAMTIBMAS DESA BABAKAN ASEM"],
     pos: [-6.0905, 106.627, "Desa Babakan Asem, Kec. Teluknaga, Kabupaten Tangerang, Banten"],
     jam: ["13:30", "15:30"],
@@ -241,6 +309,8 @@ const DEMO_ITEMS: Array<{
   },
   {
     kegiatan: "Patroli pantai dan kawasan wisata",
+    jenis: "jenis-patroli",
+    divisi: "divisi-samapta",
     pos: [-6.0185, 106.656, "Desa Tanjung Pasir, Kec. Teluknaga, Kabupaten Tangerang, Banten"],
     jam: ["15:00", "17:30"],
     lokasi: "Kawasan wisata Tanjung Pasir",
@@ -251,6 +321,8 @@ const DEMO_ITEMS: Array<{
   },
   {
     kegiatan: "Pengamanan unjuk rasa damai",
+    jenis: "jenis-pam",
+    divisi: ["divisi-intelkam", "divisi-samapta"],
     jam: ["10:00", "13:00"],
     lokasi: "Depan kantor kecamatan",
     detail: "Mengamankan penyampaian aspirasi warga. Massa membubarkan diri dengan tertib setelah diterima perwakilan kecamatan.",
@@ -260,6 +332,8 @@ const DEMO_ITEMS: Array<{
   },
   {
     kegiatan: "Bakti sosial pembagian sembako",
+    jenis: "jenis-baksos",
+    divisi: "divisi-binmas",
     jam: ["08:30", "12:00"],
     lokasi: "Desa Muara",
     detail: "Membagikan paket sembako kepada warga kurang mampu dan nelayan terdampak cuaca buruk bekerja sama dengan pemerintah desa.",
@@ -269,6 +343,8 @@ const DEMO_ITEMS: Array<{
   },
   {
     kegiatan: "Sosialisasi penerimaan anggota Polri",
+    jenis: "jenis-penyuluhan",
+    divisi: "divisi-humas",
     jam: ["09:00", "11:30"],
     lokasi: "Sekolah menengah atas, Teluknaga",
     detail: "Menyampaikan informasi persyaratan dan tahapan penerimaan anggota Polri serta menegaskan proses seleksi bersih tanpa pungutan.",
@@ -278,6 +354,8 @@ const DEMO_ITEMS: Array<{
   },
   {
     kegiatan: "Patroli rawan banjir",
+    jenis: "jenis-patroli",
+    divisi: "divisi-samapta",
     jam: ["19:00", "22:00"],
     lokasi: "Bantaran kali Desa Bojong Renged",
     detail: "Memantau ketinggian air dan menyiapkan jalur evakuasi bersama relawan desa. Ketinggian air normal.",
@@ -287,6 +365,8 @@ const DEMO_ITEMS: Array<{
   },
   {
     kegiatan: "Pengamanan malam pergantian tahun",
+    jenis: "jenis-pam",
+    divisi: "divisi-samapta",
     jam: ["20:00", "02:00"],
     lokasi: "Jalan protokol Teluknaga",
     detail: "Pengamanan dan pengaturan arus lalu lintas malam pergantian tahun bersama unsur TNI dan Satpol PP. Situasi aman terkendali.",
@@ -338,9 +418,15 @@ export async function enableActivityDemo(app: FastifyInstance, actorId: string, 
     .all(DEFAULT_UNIT_ID) as Array<{ id: string }>;
   const insert = app.sqlite.prepare(
     `INSERT INTO activity_reports (id, unit_id, kegiatan, lokasi, tanggal, jam_mulai, jam_selesai, lat, lng, nama_daerah,
-       link_maps, personel_json, detail, is_demo, created_by, updated_by, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
+       link_maps, personel_json, jenis_id, divisi_id, detail, is_demo, created_by, updated_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
   );
+  const activeOptions = new Set(
+    (app.sqlite.prepare("SELECT id FROM activity_options WHERE unit_id = ? AND active = 1").all(DEFAULT_UNIT_ID) as Array<{ id: string }>).map(
+      (row) => row.id
+    )
+  );
+  const pick = (value: string | string[] | undefined) => (Array.isArray(value) ? value : value ? [value] : []).filter((id) => activeOptions.has(id));
   for (const [index, item] of DEMO_ITEMS.entries()) {
     const id = randomUUID();
     const author = officers[index % Math.max(1, officers.length)]?.id ?? actorId;
@@ -358,12 +444,15 @@ export async function enableActivityDemo(app: FastifyInstance, actorId: string, 
       item.pos?.[2] ?? null,
       item.pos ? `https://www.google.com/maps?q=${item.pos[0]},${item.pos[1]}` : null,
       JSON.stringify(item.personel ?? []),
+      null,
+      null,
       item.detail,
       author,
       author,
       createdAt,
       createdAt
     );
+    saveReportOptions(app, id, pick(item.jenis), pick(item.divisi));
     await Promise.all(
       Array.from({ length: item.photos }, async (_, photo) =>
         storeActivityPhoto(app, await demoImage(item.kegiatan, item.hue, photo), author, { reportId: id, sortOrder: photo })

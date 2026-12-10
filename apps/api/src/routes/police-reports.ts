@@ -63,6 +63,7 @@ import { DEFAULT_UNIT_ID } from "../lib/constants.js";
 import { decryptPhone, decryptReportData, encryptReportData } from "../lib/crypto.js";
 import { badRequest, conflict, notFound } from "../lib/errors.js";
 import { readSettings } from "../lib/settings.js";
+import { pendingDeletionDto, pendingDeletionMap, registerDeletionHandler, submitDeletion } from "../lib/deletion.js";
 
 const LETTERHEAD_KEY = "lp_letterhead";
 const VIEW_ROLES = ["admin", "pawas", "piket", "kapolsek"] as const;
@@ -352,7 +353,17 @@ export function registerPoliceReportRoutes(app: FastifyInstance): void {
       .orderBy(desc(policeReports.createdAt))
       .limit(query.limit)
       .all();
-    return { items: rows.map((row) => summaryRow(row.report, row.creatorName)) };
+    const pending = pendingDeletionMap(
+      app,
+      "police_report",
+      rows.map((row) => row.report.id)
+    );
+    return {
+      items: rows.map((row) => ({
+        ...summaryRow(row.report, row.creatorName),
+        deletionPending: pendingDeletionDto(pending.get(row.report.id))
+      }))
+    };
   });
 
   app.get("/api/police-reports/:id", { preHandler: app.requireRole(...VIEW_ROLES) }, async (request) => {
@@ -466,28 +477,41 @@ export function registerPoliceReportRoutes(app: FastifyInstance): void {
     return { id };
   });
 
-  app.delete("/api/police-reports/:id", { preHandler: app.requireRole("admin") }, async (request) => {
-    const user = request.user;
-    if (!user) throw notFound("Sesi tidak ditemukan");
+  registerDeletionHandler(app, "police_report", {
+    describe: (id) => {
+      const row = app.sqlite
+        .prepare("SELECT report_no AS reportNo FROM police_reports WHERE unit_id = ? AND id = ?")
+        .get(DEFAULT_UNIT_ID, id) as { reportNo: string | null } | undefined;
+      return row ? `LP ${row.reportNo || "(tanpa nomor)"}` : null;
+    },
+    perform: async (id, context) => {
+      const user = context.actor;
+      const request = { ip: context.ip, headers: { "user-agent": context.userAgent ?? undefined } };
+      const existing = app.db
+        .select({ id: policeReports.id, reportNo: policeReports.reportNo })
+        .from(policeReports)
+        .where(and(eq(policeReports.id, id), eq(policeReports.unitId, DEFAULT_UNIT_ID)))
+        .get();
+      if (!existing) throw notFound("Laporan Polisi tidak ditemukan");
+      app.db.delete(policeReports).where(eq(policeReports.id, id)).run();
+      writeAudit(app.db, {
+        unitId: DEFAULT_UNIT_ID,
+        actorId: user.id,
+        action: "lp.delete",
+        entity: "police_report",
+        entityId: id,
+        meta: { reportNo: existing.reportNo },
+        ip: request.ip,
+        userAgent: request.headers["user-agent"] ?? null
+      });
+      return { ok: true };
+    }
+  });
+
+  app.delete("/api/police-reports/:id", { preHandler: app.requireRole(...EDIT_ROLES) }, async (request, reply) => {
+    if (!request.user) throw notFound("Sesi tidak ditemukan");
     const { id } = request.params as { id: string };
-    const existing = app.db
-      .select({ id: policeReports.id, reportNo: policeReports.reportNo })
-      .from(policeReports)
-      .where(and(eq(policeReports.id, id), eq(policeReports.unitId, DEFAULT_UNIT_ID)))
-      .get();
-    if (!existing) throw notFound("Laporan Polisi tidak ditemukan");
-    app.db.delete(policeReports).where(eq(policeReports.id, id)).run();
-    writeAudit(app.db, {
-      unitId: DEFAULT_UNIT_ID,
-      actorId: user.id,
-      action: "lp.delete",
-      entity: "police_report",
-      entityId: id,
-      meta: { reportNo: existing.reportNo },
-      ip: request.ip,
-      userAgent: request.headers["user-agent"] ?? null
-    });
-    return { ok: true };
+    return submitDeletion(app, request, reply, "police_report", id);
   });
 }
 

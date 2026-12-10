@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { createPortal } from "react-dom";
 import {
   ArrowLeft,
+  Check,
   CalendarClock,
   CalendarDays,
   Clock,
@@ -12,7 +13,11 @@ import {
   Download,
   FileDown,
   FlaskConical,
+  Hourglass,
   ImageOff,
+  Map as MapIcon,
+  Tags,
+  Building2,
   Link2,
   LocateFixed,
   Images,
@@ -28,7 +33,7 @@ import {
   X
 } from "lucide-react";
 import { api } from "../lib/api";
-import type { ActivityPhoto, ActivityReport, Role, User } from "../lib/types";
+import type { ActivityOption, ActivityPhoto, ActivityReport, CoverageSummary, Role, User } from "../lib/types";
 
 type Toast = (toast: { title: string; message: string; type: "success" | "danger" | "info" }) => void;
 
@@ -48,6 +53,77 @@ const ROLE_OPTIONS: Array<{ role: Role; label: string }> = [
   { role: "urc", label: "URC / Patroli" },
   { role: "bhabin", label: "Bhabinkamtibmas" }
 ];
+
+interface OptionLists {
+  jenis: ActivityOption[];
+  divisi: ActivityOption[];
+}
+
+const EMPTY_OPTIONS: OptionLists = { jenis: [], divisi: [] };
+
+/** Daftar pilihan aktif + nilai lama laporan (bila pilihannya sudah dihapus admin). */
+function withCurrent(list: ActivityOption[], ids: string[], names: string[]): ActivityOption[] {
+  const missing = ids
+    .map((id, index) => ({ id, name: names[index] ?? "Pilihan lama" }))
+    .filter((item) => !list.some((option) => option.id === item.id));
+  return [
+    ...list,
+    ...missing.map((item) => ({
+      id: item.id,
+      kind: list[0]?.kind ?? ("jenis" as const),
+      name: `${item.name} (sudah dihapus)`,
+      sortOrder: 9999,
+      active: false,
+      used: 0
+    }))
+  ];
+}
+
+/** Pilihan ganda berbentuk chip (nyaman disentuh di HP). */
+function OptionPicker({
+  label,
+  required,
+  options,
+  value,
+  onChange
+}: {
+  label: string;
+  required: boolean;
+  options: ActivityOption[];
+  value: string[];
+  onChange: (next: string[]) => void;
+}) {
+  const toggle = (id: string) => onChange(value.includes(id) ? value.filter((item) => item !== id) : [...value, id]);
+  return (
+    <div className="keg-field">
+      <span>
+        {label}
+        {required ? " *" : ""} <em>{value.length ? `(${value.length} dipilih)` : "(boleh lebih dari satu)"}</em>
+      </span>
+      {options.length === 0 ? (
+        <small>Belum ada daftar. Admin bisa menambahkannya di menu Sistem.</small>
+      ) : (
+        <div className="keg-picker" role="group" aria-label={label}>
+          {options.map((option) => {
+            const on = value.includes(option.id);
+            return (
+              <button
+                key={option.id}
+                type="button"
+                className={`keg-pick ${on ? "is-on" : ""} ${option.active ? "" : "is-old"}`}
+                aria-pressed={on}
+                onClick={() => toggle(option.id)}
+              >
+                {on ? <Check size={13} /> : null}
+                {option.name}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
 
 const MONTHS = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
 
@@ -183,6 +259,9 @@ export function KegiatanPage({ user, onToast }: KegiatanPageProps) {
   const [debounced, setDebounced] = useState("");
   const [period, setPeriod] = useState<QuickPeriod>("semua");
   const [mine, setMine] = useState(false);
+  const [jenisId, setJenisId] = useState("");
+  const [divisiId, setDivisiId] = useState("");
+  const [options, setOptions] = useState<OptionLists>(EMPTY_OPTIONS);
   const [openId, setOpenId] = useState<string | null>(null);
   const [editing, setEditing] = useState<ActivityReport | "new" | null>(null);
   const [recapOpen, setRecapOpen] = useState(false);
@@ -193,7 +272,17 @@ export function KegiatanPage({ user, onToast }: KegiatanPageProps) {
     return () => window.clearTimeout(timer);
   }, [query]);
 
-  const filters = useMemo(() => ({ ...quickRange(period), q: debounced || undefined, mine }), [period, debounced, mine]);
+  useEffect(() => {
+    api
+      .activityOptions()
+      .then(setOptions)
+      .catch(() => setOptions(EMPTY_OPTIONS));
+  }, []);
+
+  const filters = useMemo(
+    () => ({ ...quickRange(period), q: debounced || undefined, mine, jenisId: jenisId || undefined, divisiId: divisiId || undefined }),
+    [period, debounced, mine, jenisId, divisiId]
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -237,16 +326,52 @@ export function KegiatanPage({ user, onToast }: KegiatanPageProps) {
     if (!items.some((row) => row.id === item.id)) setTotal((value) => value + 1);
   }
 
+  /** Admin menghapus langsung; role lain mengajukan permintaan yang harus disetujui. */
   async function remove(item: ActivityReport) {
-    if (!window.confirm(`Hapus laporan "${item.kegiatan}" beserta fotonya?`)) return;
+    let reason: string | undefined;
+    if (isAdmin) {
+      if (!window.confirm(`Hapus laporan "${item.kegiatan}" beserta fotonya?`)) return;
+    } else {
+      const answer = window.prompt(
+        `Ajukan penghapusan "${item.kegiatan}"?\n\nLaporan baru terhapus setelah disetujui admin. Tulis alasan (opsional):`,
+        ""
+      );
+      if (answer === null) return;
+      reason = answer.trim() || undefined;
+    }
     try {
-      await api.deleteActivity(item.id);
+      const result = await api.deleteActivity(item.id, reason);
+      if (result.pending) {
+        await refreshItem(item.id);
+        onToast({ title: "Menunggu persetujuan", message: result.message ?? "Permintaan hapus dikirim ke admin.", type: "info" });
+        return;
+      }
       setItems((previous) => previous.filter((row) => row.id !== item.id));
       setTotal((value) => Math.max(0, value - 1));
       setOpenId(null);
       onToast({ title: "Laporan dihapus", message: item.kegiatan, type: "success" });
     } catch (cause) {
       onToast({ title: "Gagal menghapus", message: cause instanceof Error ? cause.message : "Coba lagi.", type: "danger" });
+    }
+  }
+
+  async function refreshItem(id: string) {
+    try {
+      const result = await api.activity(id);
+      setItems((previous) => previous.map((row) => (row.id === id ? result.item : row)));
+    } catch {
+      void load();
+    }
+  }
+
+  async function cancelDeletion(item: ActivityReport) {
+    if (!item.deletionPending) return;
+    try {
+      await api.decideDeletion(item.deletionPending.id, "cancel");
+      await refreshItem(item.id);
+      onToast({ title: "Permintaan hapus dibatalkan", message: item.kegiatan, type: "success" });
+    } catch (cause) {
+      onToast({ title: "Gagal membatalkan", message: cause instanceof Error ? cause.message : "Coba lagi.", type: "danger" });
     }
   }
 
@@ -324,6 +449,32 @@ export function KegiatanPage({ user, onToast }: KegiatanPageProps) {
             <UserRound size={12} /> Laporan saya
           </button>
         </div>
+        {options.jenis.length || options.divisi.length ? (
+          <div className="keg-selects">
+            <label className={`keg-select ${jenisId ? "is-active" : ""}`}>
+              <Tags size={13} />
+              <select value={jenisId} onChange={(event) => setJenisId(event.target.value)} aria-label="Filter jenis kegiatan">
+                <option value="">Semua jenis kegiatan</option>
+                {options.jenis.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className={`keg-select ${divisiId ? "is-active" : ""}`}>
+              <Building2 size={13} />
+              <select value={divisiId} onChange={(event) => setDivisiId(event.target.value)} aria-label="Filter divisi / unit">
+                <option value="">Semua divisi / unit</option>
+                {options.divisi.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        ) : null}
       </div>
 
       {loading && items.length === 0 ? (
@@ -335,7 +486,7 @@ export function KegiatanPage({ user, onToast }: KegiatanPageProps) {
       ) : items.length === 0 ? (
         <div className="panel keg-empty">
           <ClipboardList size={34} />
-          <h3>{debounced || period !== "semua" || mine ? "Tidak ada laporan yang cocok" : "Belum ada laporan kegiatan"}</h3>
+          <h3>{debounced || period !== "semua" || mine || jenisId || divisiId ? "Tidak ada laporan yang cocok" : "Belum ada laporan kegiatan"}</h3>
           <p>Catat kegiatan beserta foto dokumentasinya, lalu ekspor ke PDF per laporan atau rekap periode.</p>
           <div className="keg-empty-actions">
             <button className="btn btn-primary" type="button" onClick={() => setEditing("new")}>
@@ -373,6 +524,7 @@ export function KegiatanPage({ user, onToast }: KegiatanPageProps) {
           onClose={() => setOpenId(null)}
           onEdit={() => setEditing(opened)}
           onDelete={() => void remove(opened)}
+          onCancelDeletion={() => void cancelDeletion(opened)}
           onToast={onToast}
         />
       ) : null}
@@ -380,6 +532,7 @@ export function KegiatanPage({ user, onToast }: KegiatanPageProps) {
       {editing ? (
         <ActivityForm
           initial={editing === "new" ? null : editing}
+          options={options}
           onClose={() => setEditing(null)}
           onSaved={(item, isNew) => {
             upsert(item);
@@ -391,7 +544,7 @@ export function KegiatanPage({ user, onToast }: KegiatanPageProps) {
         />
       ) : null}
 
-      {recapOpen ? <RecapSheet onClose={() => setRecapOpen(false)} onToast={onToast} /> : null}
+      {recapOpen ? <RecapSheet options={options} onClose={() => setRecapOpen(false)} onToast={onToast} /> : null}
 
       {adminOpen && isAdmin ? (
         <AdminSheet
@@ -426,6 +579,11 @@ function ActivityCard({ item, onOpen }: { item: ActivityReport; onOpen: () => vo
           </span>
         ) : null}
         {item.isDemo ? <span className="keg-badge-demo">DEMO</span> : null}
+        {item.deletionPending ? (
+          <span className="keg-badge-pending">
+            <Hourglass size={11} /> Menunggu hapus
+          </span>
+        ) : null}
       </span>
       <span className="keg-card-body">
         <span className="keg-card-date">
@@ -437,6 +595,20 @@ function ActivityCard({ item, onOpen }: { item: ActivityReport; onOpen: () => vo
           ) : null}
         </span>
         <b className="keg-card-title">{item.kegiatan}</b>
+        {item.jenisNames.length || item.divisiNames.length ? (
+          <span className="keg-card-tags">
+            {item.jenisNames.map((name) => (
+              <span key={`j-${name}`} className="keg-tag">
+                {name}
+              </span>
+            ))}
+            {item.divisiNames.map((name) => (
+              <span key={`d-${name}`} className="keg-tag is-unit">
+                {name}
+              </span>
+            ))}
+          </span>
+        ) : null}
         <span className="keg-card-meta">
           <MapPin size={12} /> {item.lokasi}
         </span>
@@ -513,12 +685,14 @@ function ActivityDetail({
   onClose,
   onEdit,
   onDelete,
+  onCancelDeletion,
   onToast
 }: {
   item: ActivityReport;
   onClose: () => void;
   onEdit: () => void;
   onDelete: () => void;
+  onCancelDeletion: () => void;
   onToast: Toast;
 }) {
   const [busy, setBusy] = useState(false);
@@ -552,18 +726,43 @@ function ActivityDetail({
               <button className="btn btn-ghost" type="button" onClick={onEdit}>
                 <Pencil size={15} /> Ubah
               </button>
-              <button className="btn btn-ghost keg-danger" type="button" onClick={onDelete}>
-                <Trash2 size={15} /> Hapus
-              </button>
+              {item.deletionPending ? (
+                <button className="btn btn-ghost" type="button" onClick={onCancelDeletion}>
+                  <X size={15} /> Batalkan permintaan hapus
+                </button>
+              ) : (
+                <button className="btn btn-ghost keg-danger" type="button" onClick={onDelete}>
+                  <Trash2 size={15} /> Hapus
+                </button>
+              )}
             </>
           ) : null}
         </>
       }
     >
+      {item.deletionPending ? (
+        <div className="keg-pending-note">
+          <Hourglass size={15} />
+          <span>
+            <b>Menunggu persetujuan hapus</b>
+            {item.deletionPending.requestedBy ? ` — diajukan ${item.deletionPending.requestedBy}` : ""},{" "}
+            {WAKTU.format(new Date(item.deletionPending.requestedAt))}.
+            {item.deletionPending.reason ? ` Alasan: ${item.deletionPending.reason}` : ""} Laporan tetap tersimpan sampai disetujui.
+          </span>
+        </div>
+      ) : null}
       <dl className="keg-fields">
         <div>
           <dt>KEGIATAN</dt>
           <dd>{item.kegiatan}</dd>
+        </div>
+        <div>
+          <dt>JENIS KEGIATAN</dt>
+          <dd>{item.jenisName || <span className="muted">—</span>}</dd>
+        </div>
+        <div>
+          <dt>DIVISI / UNIT</dt>
+          <dd>{item.divisiName || <span className="muted">—</span>}</dd>
         </div>
         <div>
           <dt>LOKASI</dt>
@@ -656,6 +855,11 @@ function ActivityDetail({
         <CalendarClock size={13} /> Laporan dibuat {WAKTU.format(new Date(item.createdAt))}
         {item.updatedAt !== item.createdAt ? ` · diperbarui ${WAKTU.format(new Date(item.updatedAt))}` : ""}
       </p>
+      {!item.canEdit ? (
+        <p className="keg-meta">
+          <ShieldCheck size={13} /> Hanya pembuat laporan, admin, atau role yang diizinkan admin yang bisa mengubah laporan ini.
+        </p>
+      ) : null}
       {viewer !== null ? <PhotoViewer photos={item.photos} index={viewer} onChange={setViewer} onClose={() => setViewer(null)} /> : null}
     </Sheet>
   );
@@ -750,17 +954,23 @@ interface PhotoSlot {
 
 function ActivityForm({
   initial,
+  options,
   onClose,
   onSaved,
   onToast
 }: {
   initial: ActivityReport | null;
+  options: OptionLists;
   onClose: () => void;
   onSaved: (item: ActivityReport, isNew: boolean) => void;
   onToast: Toast;
 }) {
   const [kegiatan, setKegiatan] = useState(initial?.kegiatan ?? "");
   const [lokasi, setLokasi] = useState(initial?.lokasi ?? "");
+  const [jenisIds, setJenisIds] = useState<string[]>(initial?.jenisIds ?? []);
+  const [divisiIds, setDivisiIds] = useState<string[]>(initial?.divisiIds ?? []);
+  const jenisList = withCurrent(options.jenis, initial?.jenisIds ?? [], initial?.jenisNames ?? []);
+  const divisiList = withCurrent(options.divisi, initial?.divisiIds ?? [], initial?.divisiNames ?? []);
   const [tanggal, setTanggal] = useState(initial?.tanggal ?? isoDate(new Date()));
   const [jamMulai, setJamMulai] = useState(initial?.jamMulai ?? "");
   const [jamSelesai, setJamSelesai] = useState(initial?.jamSelesai ?? "");
@@ -771,6 +981,13 @@ function ActivityForm({
   const [locating, setLocating] = useState(false);
   const [resolving, setResolving] = useState(false);
   const [locationNote, setLocationNote] = useState<string | null>(null);
+  const [geocoding, setGeocoding] = useState(false);
+  /** Alamat dari GPS yang belum dipakai karena kolom NAMA DAERAH sudah diisi manual. */
+  const [suggestedNama, setSuggestedNama] = useState<string | null>(null);
+  const namaRef = useRef(namaDaerah);
+  namaRef.current = namaDaerah;
+  /** Nilai terakhir yang diisi otomatis (boleh ditimpa lagi tanpa bertanya). */
+  const autoNama = useRef<string | null>(null);
   const [detail, setDetail] = useState(initial?.detail ?? "");
   const [slots, setSlots] = useState<PhotoSlot[]>(
     () =>
@@ -878,6 +1095,30 @@ function ActivityForm({
     });
   }
 
+  /** Isi NAMA DAERAH dari koordinat; tidak menimpa isian manual (ditawarkan sebagai saran). */
+  async function fillNamaDaerah(lat: number, lng: number, prefix: string) {
+    setGeocoding(true);
+    setSuggestedNama(null);
+    try {
+      const result = await api.reverseGeocode(lat, lng);
+      const current = namaRef.current.trim();
+      if (!current || current === autoNama.current) {
+        setNamaDaerah(result.namaDaerah);
+        autoNama.current = result.namaDaerah;
+        setLocationNote(`${prefix} Nama daerah terisi otomatis — periksa kembali sebelum disimpan.`);
+      } else if (current !== result.namaDaerah) {
+        setSuggestedNama(result.namaDaerah);
+        setLocationNote(prefix);
+      } else {
+        setLocationNote(prefix);
+      }
+    } catch (cause) {
+      setLocationNote(`${prefix} ${cause instanceof Error ? cause.message : "Nama daerah tidak ditemukan; isi manual."}`);
+    } finally {
+      setGeocoding(false);
+    }
+  }
+
   function readMyLocation() {
     if (!navigator.geolocation) {
       setLocationNote("Browser ini tidak mendukung GPS. Isi koordinat manual.");
@@ -888,7 +1129,12 @@ function ActivityForm({
     navigator.geolocation.getCurrentPosition(
       (position) => {
         setLatLng(formatLatLng(position.coords.latitude, position.coords.longitude));
-        setLocationNote(`Lokasi HP terbaca (akurasi ±${Math.round(position.coords.accuracy)} m).`);
+        setLocationNote(`Lokasi HP terbaca (akurasi ±${Math.round(position.coords.accuracy)} m). Mencari nama daerah...`);
+        void fillNamaDaerah(
+          position.coords.latitude,
+          position.coords.longitude,
+          `Lokasi HP terbaca (akurasi ±${Math.round(position.coords.accuracy)} m).`
+        );
         if (!linkMaps.trim()) {
           setLinkMaps(`https://www.google.com/maps?q=${position.coords.latitude.toFixed(6)},${position.coords.longitude.toFixed(6)}`);
         }
@@ -914,6 +1160,7 @@ function ActivityForm({
       const result = await api.resolveMapsLink(linkMaps.trim());
       setLatLng(formatLatLng(result.lat, result.lng));
       setLocationNote("Koordinat diambil dari link Google Maps.");
+      void fillNamaDaerah(result.lat, result.lng, "Koordinat diambil dari link Google Maps.");
     } catch (cause) {
       setLocationNote(cause instanceof Error ? cause.message : "Koordinat tidak ditemukan di link.");
     } finally {
@@ -924,6 +1171,8 @@ function ActivityForm({
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (kegiatan.trim().length < 3) return setError("Isi nama kegiatan (minimal 3 karakter).");
+    if (jenisList.length && jenisIds.length === 0) return setError("Pilih minimal satu jenis kegiatan.");
+    if (divisiList.length && divisiIds.length === 0) return setError("Pilih minimal satu divisi / unit pelaksana.");
     if (lokasi.trim().length < 2) return setError("Isi lokasi kegiatan.");
     if (!tanggal) return setError("Pilih hari / tanggal kegiatan.");
     if (!jamMulai || !jamSelesai) return setError("Isi jam mulai dan jam selesai kegiatan.");
@@ -944,6 +1193,8 @@ function ActivityForm({
       namaDaerah: namaDaerah.trim() || null,
       linkMaps: linkMaps.trim() || null,
       personel: personel.map((name) => name.trim()).filter(Boolean),
+      jenisIds,
+      divisiIds,
       detail: detail.trim(),
       photoIds: slots.filter((slot) => slot.photo).map((slot) => (slot.photo as ActivityPhoto).id)
     };
@@ -990,6 +1241,8 @@ function ActivityForm({
             enterKeyHint="next"
           />
         </label>
+        <OptionPicker label="JENIS KEGIATAN" required={jenisList.length > 0} options={jenisList} value={jenisIds} onChange={setJenisIds} />
+        <OptionPicker label="DIVISI / UNIT" required={divisiList.length > 0} options={divisiList} value={divisiIds} onChange={setDivisiIds} />
         <label className="keg-field">
           <span>LOKASI *</span>
           <input
@@ -1033,24 +1286,45 @@ function ActivityForm({
               inputMode="text"
               autoComplete="off"
             />
-            <button className="btn btn-ghost" type="button" onClick={readMyLocation} disabled={locating}>
-              {locating ? <Loader2 size={14} className="spin" /> : <LocateFixed size={14} />} Lokasi saya
+            <button className="btn btn-ghost" type="button" onClick={readMyLocation} disabled={locating || geocoding}>
+              {locating || geocoding ? <Loader2 size={14} className="spin" /> : <LocateFixed size={14} />} Lokasi saya
             </button>
           </div>
           {latLng.trim() && !parseLatLng(latLng) ? <small className="keg-warn">Format: latitude, longitude</small> : null}
         </div>
 
-        <label className="keg-field">
-          <span>NAMA DAERAH</span>
+        <div className="keg-field">
+          <span>
+            NAMA DAERAH {geocoding ? <em>(mencari dari koordinat...)</em> : null}
+          </span>
           <textarea
             className="keg-textarea-sm"
             value={namaDaerah}
             onChange={(event) => setNamaDaerah(event.target.value)}
-            rows={2}
+            rows={3}
             maxLength={400}
-            placeholder="mis. Jl. Raya Kampung Melayu, Kp. Melayu Timur, Kec. Teluknaga, Kabupaten Tangerang, Banten 15510"
+            aria-label="Nama daerah"
+            placeholder="Terisi otomatis saat menekan Lokasi saya, atau ketik mis. Jl. Raya Kampung Melayu, Kp. Melayu Timur, Kec. Teluknaga, Kabupaten Tangerang, Banten 15510"
           />
-        </label>
+          {suggestedNama ? (
+            <div className="keg-suggest">
+              <span>
+                Alamat dari GPS: <b>{suggestedNama}</b>
+              </span>
+              <button
+                className="btn btn-ghost"
+                type="button"
+                onClick={() => {
+                  setNamaDaerah(suggestedNama);
+                  autoNama.current = suggestedNama;
+                  setSuggestedNama(null);
+                }}
+              >
+                Pakai alamat ini
+              </button>
+            </div>
+          ) : null}
+        </div>
 
         <div className="keg-field">
           <span>LINK MAPS</span>
@@ -1206,8 +1480,14 @@ function ActivityForm({
 
 type RecapKind = "mingguan" | "bulanan" | "tahunan" | "rentang";
 
-function RecapSheet({ onClose, onToast }: { onClose: () => void; onToast: Toast }) {
+type ExportMode = "rekap" | "cakupan";
+
+function RecapSheet({ options, onClose, onToast }: { options: OptionLists; onClose: () => void; onToast: Toast }) {
   const today = new Date();
+  const [mode, setMode] = useState<ExportMode>("rekap");
+  const [jenisId, setJenisId] = useState("");
+  const [divisiId, setDivisiId] = useState("");
+  const [coverage, setCoverage] = useState<CoverageSummary | null>(null);
   const [kind, setKind] = useState<RecapKind>("mingguan");
   const [weekDate, setWeekDate] = useState(isoDate(today));
   const [month, setMonth] = useState(today.getMonth());
@@ -1227,32 +1507,55 @@ function RecapSheet({ onClose, onToast }: { onClose: () => void; onToast: Toast 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind, weekDate, month, year, from, to]);
 
+  const optionFilter = useMemo(() => ({ jenisId: jenisId || undefined, divisiId: divisiId || undefined }), [jenisId, divisiId]);
+
   useEffect(() => {
     let cancelled = false;
     setCount(null);
+    setCoverage(null);
     const timer = window.setTimeout(() => {
-      api
-        .activities({ ...range, mine, limit: 1 })
-        .then((result) => {
-          if (!cancelled) setCount(result.total);
-        })
-        .catch(() => undefined);
+      if (mode === "cakupan") {
+        api
+          .activityCoverage({ ...range, mine, ...optionFilter })
+          .then((result) => {
+            if (cancelled) return;
+            setCoverage(result);
+            setCount(result.total);
+          })
+          .catch(() => undefined);
+      } else {
+        api
+          .activities({ ...range, mine, ...optionFilter, limit: 1 })
+          .then((result) => {
+            if (!cancelled) setCount(result.total);
+          })
+          .catch(() => undefined);
+      }
     }, 200);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [range, mine]);
+  }, [range, mine, optionFilter, mode]);
 
   const years = Array.from({ length: 6 }, (_, index) => today.getFullYear() - index);
 
   async function download() {
     setBusy(true);
     try {
-      const params = new URLSearchParams({ from: range.from, to: range.to, periode: kind, foto: withPhotos ? "1" : "0" });
+      const params = new URLSearchParams({ from: range.from, to: range.to });
+      if (mode === "rekap") {
+        params.set("periode", kind);
+        params.set("foto", withPhotos ? "1" : "0");
+      }
       if (mine) params.set("mine", "1");
-      const name = await downloadFile(`/api/activities/report.pdf?${params.toString()}`, "rekap-kegiatan.pdf");
-      onToast({ title: "Rekap PDF siap", message: name, type: "success" });
+      if (jenisId) params.set("jenisId", jenisId);
+      if (divisiId) params.set("divisiId", divisiId);
+      const name =
+        mode === "cakupan"
+          ? await downloadFile(`/api/activities/coverage.pdf?${params.toString()}`, "cakupan-kegiatan.pdf")
+          : await downloadFile(`/api/activities/report.pdf?${params.toString()}`, "rekap-kegiatan.pdf");
+      onToast({ title: mode === "cakupan" ? "PDF cakupan siap" : "Rekap PDF siap", message: name, type: "success" });
       onClose();
     } catch (cause) {
       onToast({ title: "Gagal membuat rekap", message: cause instanceof Error ? cause.message : "Coba lagi.", type: "danger" });
@@ -1264,7 +1567,7 @@ function RecapSheet({ onClose, onToast }: { onClose: () => void; onToast: Toast 
   return (
     <Sheet
       eyebrow="EXPORT PDF"
-      title="Rekap laporan kegiatan"
+      title={mode === "cakupan" ? "Cakupan wilayah kegiatan" : "Rekap laporan kegiatan"}
       onClose={onClose}
       footer={
         <>
@@ -1278,6 +1581,28 @@ function RecapSheet({ onClose, onToast }: { onClose: () => void; onToast: Toast 
       }
     >
       <div className="keg-recap">
+        <div className="keg-mode" role="tablist" aria-label="Jenis laporan PDF">
+          <button type="button" role="tab" aria-selected={mode === "rekap"} className={mode === "rekap" ? "is-active" : ""} onClick={() => setMode("rekap")}>
+            <ClipboardList size={16} />
+            <span>
+              <b>Rekap kegiatan</b>
+              <small>Daftar & rincian tiap kegiatan</small>
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "cakupan"}
+            className={mode === "cakupan" ? "is-active" : ""}
+            onClick={() => setMode("cakupan")}
+          >
+            <MapIcon size={16} />
+            <span>
+              <b>Cakupan wilayah</b>
+              <small>Desa/kel yang sudah & belum tersentuh + peta</small>
+            </span>
+          </button>
+        </div>
         <div className="keg-seg" role="tablist" aria-label="Jenis rekap">
           {(
             [
@@ -1360,27 +1685,120 @@ function RecapSheet({ onClose, onToast }: { onClose: () => void; onToast: Toast 
           </div>
         ) : null}
 
+        {options.jenis.length || options.divisi.length ? (
+          <div className="keg-recap-inputs is-two">
+            <label className="keg-field">
+              <span>Jenis kegiatan</span>
+              <select value={jenisId} onChange={(event) => setJenisId(event.target.value)}>
+                <option value="">Semua jenis</option>
+                {options.jenis.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="keg-field">
+              <span>Divisi / unit</span>
+              <select value={divisiId} onChange={(event) => setDivisiId(event.target.value)}>
+                <option value="">Semua divisi / unit</option>
+                {options.divisi.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        ) : null}
+
         <div className="keg-recap-summary">
           <CalendarDays size={16} />
           <div>
             <b>{rangeText(range)}</b>
-            <span>{count === null ? "Menghitung..." : `${count.toLocaleString("id-ID")} laporan kegiatan akan masuk rekap`}</span>
+            <span>
+              {count === null
+                ? "Menghitung..."
+                : mode === "cakupan"
+                  ? `${count.toLocaleString("id-ID")} kegiatan dianalisis`
+                  : `${count.toLocaleString("id-ID")} laporan kegiatan akan masuk rekap`}
+            </span>
           </div>
         </div>
 
-        <label className="keg-switch">
-          <input type="checkbox" checked={withPhotos} onChange={(event) => setWithPhotos(event.target.checked)} />
-          <span>Sertakan foto dokumentasi</span>
-        </label>
+        {mode === "cakupan" ? (
+          <CoveragePreview coverage={coverage} />
+        ) : (
+          <label className="keg-switch">
+            <input type="checkbox" checked={withPhotos} onChange={(event) => setWithPhotos(event.target.checked)} />
+            <span>Sertakan foto dokumentasi</span>
+          </label>
+        )}
         <label className="keg-switch">
           <input type="checkbox" checked={mine} onChange={(event) => setMine(event.target.checked)} />
           <span>Hanya laporan saya</span>
         </label>
         <p className="fine-print">
-          PDF berisi kop surat, daftar kegiatan, rincian tiap kegiatan, dan tanda tangan Kapolsek (dari pengaturan kop LP).
+          {mode === "cakupan"
+            ? "PDF berisi kop surat, persentase cakupan per kecamatan, peta sebaran kegiatan, rincian per desa/kelurahan, daftar wilayah yang belum tersentuh, sebaran per jenis & divisi, dan tanda tangan Kapolsek."
+            : "PDF berisi kop surat, daftar kegiatan, ringkasan per jenis & divisi, rincian tiap kegiatan, dan tanda tangan Kapolsek (dari pengaturan kop LP)."}
         </p>
       </div>
     </Sheet>
+  );
+}
+
+function CoveragePreview({ coverage }: { coverage: CoverageSummary | null }) {
+  if (!coverage) {
+    return (
+      <div className="keg-coverage is-loading">
+        <Loader2 size={15} className="spin" /> Menghitung cakupan...
+      </div>
+    );
+  }
+  if (coverage.source === "none" || coverage.targetCount === 0) {
+    return (
+      <div className="keg-coverage">
+        <p className="fine-print">
+          Daftar desa/kelurahan wilkum belum tersedia. Sinkronkan menu <b>Data Wilayah</b> dulu agar cakupan bisa dihitung.
+        </p>
+      </div>
+    );
+  }
+  const percent = Math.round((coverage.coveredCount / coverage.targetCount) * 100);
+  const uncovered = coverage.areas.filter((area) => area.count === 0);
+  return (
+    <div className="keg-coverage">
+      <div className="keg-coverage-head">
+        <b>{percent}%</b>
+        <span>
+          {coverage.coveredCount} dari {coverage.targetCount} desa/kelurahan tersentuh kegiatan
+          {coverage.total > coverage.mapped ? ` · ${coverage.total - coverage.mapped} kegiatan belum terpetakan` : ""}
+        </span>
+      </div>
+      {coverage.kecamatan.map((row) => (
+        <div className="keg-coverage-row" key={row.name}>
+          <span>Kec. {row.name}</span>
+          <span className="keg-coverage-bar" aria-hidden="true">
+            <i style={{ width: `${row.areas ? (row.covered / row.areas) * 100 : 0}%` }} />
+          </span>
+          <small>
+            {row.covered}/{row.areas}
+          </small>
+        </div>
+      ))}
+      {uncovered.length ? (
+        <p className="fine-print">
+          <b>Belum tersentuh:</b> {uncovered.slice(0, 12).map((area) => area.name).join(", ")}
+          {uncovered.length > 12 ? `, +${uncovered.length - 12} lainnya` : ""}
+        </p>
+      ) : (
+        <p className="fine-print">Semua desa/kelurahan sudah tersentuh kegiatan pada periode ini.</p>
+      )}
+      <p className="fine-print">
+        Kegiatan dipetakan ke desa dari titik LATLONG (bila batas wilayah tersedia) atau dari nama desa di NAMA DAERAH / LOKASI.
+      </p>
+    </div>
   );
 }
 
@@ -1398,14 +1816,21 @@ function AdminSheet({
   onToast: Toast;
 }) {
   const [roles, setRoles] = useState<Role[] | null>(null);
+  const [editRoles, setEditRoles] = useState<Role[] | null>(null);
   const [savingRoles, setSavingRoles] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
 
   useEffect(() => {
     api
       .settings()
-      .then((result) => setRoles(result.settings.activityReportRoles ?? ROLE_OPTIONS.map((option) => option.role)))
-      .catch(() => setRoles(ROLE_OPTIONS.map((option) => option.role)));
+      .then((result) => {
+        setRoles(result.settings.activityReportRoles ?? ROLE_OPTIONS.map((option) => option.role));
+        setEditRoles(result.settings.activityEditRoles ?? ["admin"]);
+      })
+      .catch(() => {
+        setRoles(ROLE_OPTIONS.map((option) => option.role));
+        setEditRoles(["admin"]);
+      });
   }, []);
 
   async function toggleRole(role: Role) {
@@ -1419,6 +1844,22 @@ function AdminSheet({
     } catch (cause) {
       setRoles(roles);
       onToast({ title: "Gagal menyimpan akses", message: cause instanceof Error ? cause.message : "Coba lagi.", type: "danger" });
+    } finally {
+      setSavingRoles(false);
+    }
+  }
+
+  async function toggleEditRole(role: Role) {
+    if (!editRoles || role === "admin") return;
+    const next = editRoles.includes(role) ? editRoles.filter((item) => item !== role) : [...editRoles, role];
+    setEditRoles(next);
+    setSavingRoles(true);
+    try {
+      await api.updateSettings({ activity_edit_roles: next });
+      onToast({ title: "Hak edit diperbarui", message: "Berlaku saat laporan dimuat ulang.", type: "success" });
+    } catch (cause) {
+      setEditRoles(editRoles);
+      onToast({ title: "Gagal menyimpan hak edit", message: cause instanceof Error ? cause.message : "Coba lagi.", type: "danger" });
     } finally {
       setSavingRoles(false);
     }
@@ -1463,6 +1904,38 @@ function AdminSheet({
                   aria-pressed={on}
                   disabled={option.role === "admin" || savingRoles}
                   onClick={() => void toggleRole(option.role)}
+                >
+                  <span className="keg-role-check">{on ? "✓" : ""}</span>
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <section className="keg-admin-block">
+        <h4>
+          <Pencil size={15} /> Role yang boleh mengedit semua laporan
+        </h4>
+        <p className="fine-print">
+          Pembuat laporan selalu bisa mengedit laporannya sendiri, dan admin bisa mengedit semua. Role yang dipilih di sini juga bisa
+          mengedit laporan buatan orang lain. Menghapus tetap harus disetujui admin.
+        </p>
+        {editRoles === null ? (
+          <Loader2 size={16} className="spin" />
+        ) : (
+          <div className="keg-roles">
+            {ROLE_OPTIONS.map((option) => {
+              const on = option.role === "admin" || editRoles.includes(option.role);
+              return (
+                <button
+                  key={option.role}
+                  type="button"
+                  className={`keg-role ${on ? "is-on" : ""}`}
+                  aria-pressed={on}
+                  disabled={option.role === "admin" || savingRoles}
+                  onClick={() => void toggleEditRole(option.role)}
                 >
                   <span className="keg-role-check">{on ? "✓" : ""}</span>
                   {option.label}

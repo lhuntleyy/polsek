@@ -18,7 +18,7 @@ import { applyTheme, getInitialTheme, type Theme } from "./lib/theme";
 import { LoginPage } from "./components/LoginPage";
 import { ChangePasswordPage } from "./components/ChangePasswordPage";
 import { Shell, visibleViews, type View } from "./components/Shell";
-import { emitTicketMessage } from "./lib/messages";
+import { DELETION_EVENT, emitTicketMessage } from "./lib/messages";
 import { LiveBoard } from "./components/LiveBoard";
 import { AlarmBanner } from "./components/AlarmBanner";
 
@@ -296,6 +296,29 @@ export default function App() {
       }
     };
     source.addEventListener("ticket.message", messageHandler as EventListener);
+    // Permintaan hapus data: segarkan kartu persetujuan; beri tahu admin bila ada permintaan baru.
+    let lastPending: number | null = null;
+    const deletionHandler = (event: MessageEvent) => {
+      let data: { pending?: number } = {};
+      try {
+        data = JSON.parse(event.data) as typeof data;
+      } catch {
+        // payload tidak valid — tetap segarkan
+      }
+      window.dispatchEvent(new CustomEvent(DELETION_EVENT, { detail: data }));
+      const pending = typeof data.pending === "number" ? data.pending : null;
+      if (user.role === "admin" && pending !== null && lastPending !== null && pending > lastPending) {
+        showToast({ title: "Permintaan hapus baru", message: "Menunggu persetujuan di menu Sistem.", type: "info" });
+      }
+      if (pending !== null) lastPending = pending;
+    };
+    source.addEventListener("deletion.updated", deletionHandler as EventListener);
+    void api
+      .deletionRequests("pending")
+      .then((result) => {
+        if (lastPending === null) lastPending = result.pending;
+      })
+      .catch(() => undefined);
     const openCheck = window.setTimeout(() => {
       if (source.readyState === EventSource.OPEN) setSseConnected(true);
     }, 800);
@@ -305,6 +328,7 @@ export default function App() {
       source.removeEventListener("ticket.updated", handler);
       source.removeEventListener("ticket.escalated", escalatedHandler as EventListener);
       source.removeEventListener("ticket.message", messageHandler as EventListener);
+      source.removeEventListener("deletion.updated", deletionHandler as EventListener);
       source.close();
       setSseConnected(false);
     };

@@ -164,12 +164,14 @@ export interface UnitSettings {
   phoneViewRoles: Role[];
   /** Darurat langsung diteruskan ke grup tanpa ACC piket. */
   emergencyAutoForward?: boolean;
+  deletionKapolsekApprove?: boolean;
   /** Mode aduan langsung: bot tidak tanya-jawab, operator membalas lewat sistem. */
   operatorMode?: boolean;
   /** Balasan otomatis "aduan diterima" di mode aduan langsung. */
   operatorAutoAck?: boolean;
   /** Role yang boleh membuka menu Laporan Kegiatan. */
   activityReportRoles?: Role[];
+  activityEditRoles?: Role[];
   /** Menu yang disembunyikan admin per role. */
   /** Kunci = ID jenis user (jenis bawaan memakai ID role). */
   menuHidden: Partial<Record<string, MenuId[]>>;
@@ -562,6 +564,16 @@ export interface ActivityReport {
   mapUrl: string | null;
   /** Personel pelaksana tugas (teks bebas). */
   personel: string[];
+  /** Jenis kegiatan & divisi/unit (boleh lebih dari satu, urut sesuai pilihan). */
+  jenisIds: string[];
+  jenisNames: string[];
+  divisiIds: string[];
+  divisiNames: string[];
+  /** Nama digabung "A, B" (null bila kosong). */
+  jenisName: string | null;
+  divisiName: string | null;
+  /** Permintaan hapus yang menunggu persetujuan (null bila tidak ada). */
+  deletionPending: PendingDeletion | null;
   detail: string;
   isDemo: boolean;
   createdBy: string | null;
@@ -584,8 +596,66 @@ export interface ActivityInput {
   namaDaerah: string | null;
   linkMaps: string | null;
   personel: string[];
+  jenisIds: string[];
+  divisiIds: string[];
   detail: string;
   photoIds: string[];
+}
+
+export interface PendingDeletion {
+  id: string;
+  requestedBy: string | null;
+  requestedAt: string;
+  reason: string | null;
+}
+
+export type ActivityOptionKind = "jenis" | "divisi";
+
+export interface ActivityOption {
+  id: string;
+  kind: ActivityOptionKind;
+  name: string;
+  sortOrder: number;
+  active: boolean;
+  /** Jumlah laporan yang memakai pilihan ini. */
+  used: number;
+}
+
+export type DeletionStatus = "pending" | "approved" | "rejected" | "cancelled" | "failed";
+
+export interface DeletionRequest {
+  id: string;
+  entity: string;
+  entityLabel: string;
+  entityId: string;
+  label: string;
+  reason: string | null;
+  status: DeletionStatus;
+  requestedBy: string | null;
+  requesterName: string | null;
+  requestedAt: string;
+  deciderName: string | null;
+  decidedAt: string | null;
+  decisionNote: string | null;
+}
+
+/** Respons endpoint DELETE: langsung terhapus, atau menunggu persetujuan. */
+export interface DeleteResult {
+  ok: boolean;
+  pending?: boolean;
+  requestId?: string;
+  message?: string;
+}
+
+export interface CoverageSummary {
+  total: number;
+  mapped: number;
+  located: number;
+  targetCount: number;
+  coveredCount: number;
+  source: "wilayah" | "regions" | "none";
+  kecamatan: Array<{ name: string; areas: number; covered: number; count: number }>;
+  areas: Array<{ key: string; name: string; jenis: string; kecamatan: string; count: number; last: string | null }>;
 }
 
 export interface TicketMessage {
